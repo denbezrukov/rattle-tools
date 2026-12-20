@@ -12,6 +12,8 @@ The same analysis should power editor navigation, linting, formatting, and CI ch
 
 ## Project plan
 
+- [Milestone 1 implementation tasks](docs/superpowers/plans/2026-12-20-live-contract-navigation.md) and [the two-file acceptance test](docs/plan.md#live-contract-navigation-in-milestone-1)
+- [Research findings](docs/research/README.md), [100 investigations](docs/research/iterations.md) and [navigation fixtures](docs/research/navigation.csv)
 - [Scope](docs/plan.md#decisions-and-scope) and [proposed commands](docs/plan.md#proposed-command-line)
 - [Parser, semantic analysis, and workspace model](docs/plan.md#architecture)
 - [VS Code, IntelliJ IDEA, and Zed](docs/plan.md#editor-contracts-and-distribution)

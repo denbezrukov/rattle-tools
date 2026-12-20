@@ -1,0 +1,13 @@
+relation,source,source_start,source_end,source_token,target,target_start,target_end,target_token
+definition,programs/separate/a/src/lib.rt,630,633,max,programs/separate/a/src/lib.rt,685,688,max
+definition,programs/separate/a/src/lib.rt,747,748,x,programs/separate/a/src/lib.rt,689,690,x
+definition,programs/separate/a/src/lib.rt,376,382,larger,programs/separate/a/specs/Lib.antt,161,167,larger
+definition,programs/separate/a/src/lib.rt,740,746,larger,programs/separate/a/specs/Lib.antt,161,167,larger
+definition,programs/separate/b/src/lib.rt,638,644,larger,programs/separate/a/specs/Lib.antt,161,167,larger
+definition,programs/separate/b/proofs/Lib.antt,2404,2410,larger,programs/separate/a/specs/Lib.antt,161,167,larger
+definition,programs/separate/c/specs/Lib.antt,321,327,larger,programs/separate/a/specs/Lib.antt,161,167,larger
+definition,prover/imports/src/lib.rt,1088,1093,bound,prover/imports/specs/Sizes.antt,150,155,limit
+definition,prover/imports/src/lib.rt,1222,1227,limit,prover/imports/specs/Sizes.antt,150,155,limit
+definition,prover/imports/src/lib.rt,1349,1354,limit,prover/imports/src/lib.rt,1303,1308,limit
+related_proof,programs/separate/a/src/lib.rt,685,688,max,programs/separate/a/proofs/Lib.antt,556,559,max
+related_proof,programs/separate/a/src/lib.rt,979,982,new,programs/separate/a/proofs/Lib.antt,707,721,impl-Tally-new
