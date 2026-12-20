@@ -10,6 +10,8 @@
 
 **Spec** — Read [the project plan](../../plan.md#live-contract-navigation-in-milestone-1) and [the research demonstration](../../research/README.md#the-first-demonstration). These tasks describe future work. All tasks start open.
 
+**Review** — The [proposed factory checkpoints](../specs/2026-12-20-factory-design.md#milestone-checkpoints) begin with a local M0 rehearsal before the first product PR. Review the combined results of 01–03 and reassess at 08, 12 and 15. Use manual handoff until publication controls are verified. Each merge needs independent review and explicit human approval of the current change.
+
 ## Global constraints
 
 - Prove the workflow on macOS arm64 with the compiler, Bazel and AnTT absent. Prepare build tools and dependencies separately. The installed workflow must run offline.
@@ -41,11 +43,13 @@
 | [Local editors](#local-editors) | 16–18 | Each client uses one server for both files and passes the same manual checks. |
 | [Measurements and sign-off](#measurements-and-sign-off) | 19–20 | Comparable release measurements and three recorded client runs on the same revision. |
 
-The **Needs** line names direct prerequisites. Tasks 04 and 06 can proceed independently after 03. Task 10 and the live session work can proceed independently after 09. The adapters and benchmarking can proceed independently after 15.
+The **Needs** line names direct prerequisites. Once 03 has merged, tasks 04 and 06 are eligible even if 02 is still open. After 09, task 10 and the live session work are eligible. After 15, the adapters and benchmarking are eligible. Serialize overlapping edits, including registrations in `lib.rs`, manifests and locks. Refresh and retest the second change on the integrated base.
 
 All paths are relative to the repository root unless a task gives a directory. The proposed workspace has three packages. `crates/core` owns text, syntax and analysis. `crates/host` owns input selection and snapshots. `crates/cli` owns `rattle-tools`, reporting and protocol transport. The host re-exports the portable query API for the binary and its integration tests. New modules go in the named package’s `src/` and are registered in its `lib.rs` or `main.rs`. Register new packages in the root `Cargo.toml`, update `Cargo.lock` when dependencies change and commit each reviewed task separately.
 
 For each Rust test target below, add the named test first, run the given command once to see the specified failure, then run it again after implementation. A missing tool or zero matching tests is not evidence. Use the full target rather than filtering to a single assertion. Run `cargo test --workspace --locked` before closing each stage. The commands below become available as their tasks land.
+
+Developers may add test inputs and cases, including the vectors, reports and transcripts in 02, 10 and 15. Compare them independently against the approved behavior. A candidate cannot certify its own expected answers. Review new expectations or promotion to the trusted suite in a separate human-approved change before relying on them.
 
 ## Fixture contract
 
@@ -71,7 +75,7 @@ Use the Git blobs in `rattle/tests/programs/separate/a/` at [3237c1496bb7566637d
 - [ ] Run `cargo test -p rattle-tools-core --test source`. Check that the missing fixture or checked span API explains the failure.
 - [ ] Copy the two original blobs unmodified to `fixtures/m1/a/{src/lib.rt,specs/Lib.antt}`. Preserve headers and LF bytes via `.gitattributes`. Record the upstream pin, paths, blob IDs and applicable licensing in `fixtures/m1/README.md` with the license and notices alongside it. Keep fixture reads in tests. With a local checkout, run `python3 docs/research/replay.py /path/to/anthropics/rattle` to check the original endpoints before deriving test data.
 - [ ] Implement `Span::checked(text: &str, start: usize, end: usize) -> Result<Span, RangeError>` with checked conversion to `u32` and UTF-8 boundaries. Define `FileId` and `TargetId` as distinct newtypes. Allow a zero-width span at EOF.
-- [ ] Rerun the test. Verify `git hash-object --no-filters fixtures/m1/a/src/lib.rt fixtures/m1/a/specs/Lib.antt` gives `c036b08b5dd022f51c2407de0084afdebe561ef9` and `40da35cf50d32c965fb98c8b64a2a478716e3cf9` in order. Commit the reproducible fixture and spans.
+- [ ] Rerun the test. Verify `git hash-object --no-filters fixtures/m1/a/src/lib.rt fixtures/m1/a/specs/Lib.antt` gives `c036b08b5dd022f51c2407de0084afdebe561ef9` and `40da35cf50d32c965fb98c8b64a2a478716e3cf9` in order. Compare with the independently approved upstream objects. Confirm that a one-byte edit to a disposable copy fails that comparison even if the developer updates a snapshot. Commit the reproducible fixture and spans.
 
 ### Task 02 — Translate file bytes and editor positions
 
@@ -80,7 +84,7 @@ Use the Git blobs in `rattle/tests/programs/separate/a/` at [3237c1496bb7566637d
 - [ ] Add `position_round_trips` with Base bytes 376 → (15, 29), 740 → (25, 29), 746 → (25, 35), provider 161 → (7, 11). Converting the caller to CRLF moves byte 740 to 765 with the same wire position.
 - [ ] Add `boundary_policy` with LF, CR, CRLF, empty and final lines, U+2028/U+2029, combining marks, an astral scalar and overlong columns. Run `cargo test -p rattle-tools-core --test positions` and observe the missing conversions.
 - [ ] Implement `LineIndex::new(text: &'a str) -> Result<LineIndex<'a>, RangeError>`, `position(&self, byte: u32) -> Result<Position, RangeError>` and `offset(&self, pos: Position) -> Result<u32, RangeError>` on an index tied to its source. Count UTF-16 units. Clamp overlong columns to line end. Reject non-existent lines and split scalars, surrogate pairs or CRLF boundaries for edits. Keep Unicode separators on the same LSP line.
-- [ ] Rerun both tests against language-neutral vectors with escaped newlines. Require exact round trips at every valid boundary. Commit the index and vectors.
+- [ ] Rerun both tests against language-neutral vectors with escaped newlines. Require exact round trips at every valid boundary. Check that the test fails if the reported start at byte 740 uses byte column 31 in place of UTF-16 column 29. Commit the index and vectors.
 
 ### Task 03 — Keep every byte of both languages
 
@@ -90,7 +94,7 @@ Use the Git blobs in `rattle/tests/programs/separate/a/` at [3237c1496bb7566637d
 - [ ] Run `cargo test -p rattle-tools-core --test tokens` and confirm the missing lexer behavior.
 - [ ] Define shared `Limits` and file-local diagnostics with stable code, severity, byte span, message and cause. Attach file identity when collecting diagnostics for a pair in task 08.
 - [ ] Implement `lex(kind: Language, text: &str, limits: Limits) -> Lexed` with flat token and trivia ranges, zero-width synthetic leaves and diagnostic spans. Provide a mode-aware cursor for the parser to delegate embedded interiors. Preserve escaped names, comments, strings and byte literals. Mark unterminated suffixes rather than dropping bytes.
-- [ ] Rerun with independent low token and nesting limits. Require bounded refusal with `resource.limit` and no panic during traversal or drop. Commit both lexers.
+- [ ] Confirm the reconstruction check fails when the final comment leaf is omitted. Rerun with independent low token and nesting limits. Require bounded refusal with `resource.limit` and no panic during traversal or drop. Commit both lexers.
 
 ### Task 04 — Frame signatures, bodies and embedded regions
 
@@ -131,7 +135,7 @@ Use the Git blobs in `rattle/tests/programs/separate/a/` at [3237c1496bb7566637d
 
 **Needs** — 05, 06, 07. **Files** — `crates/core/src/{analysis,query}.rs` and `crates/core/tests/contract.rs`.
 
-- [ ] Add `live_contract` using the two `larger` rows for A in [navigation.csv](../../research/navigation.csv). Check both destinations, exact half-open ends, one completion, no jump on qualifier or brace and two findings on Remove. Run `cargo test -p rattle-tools-core --test contract` and confirm the missing queries.
+- [ ] Add `live_contract` using the two `larger` rows for A in [navigation.csv](../../research/navigation.csv). Require both uses to jump to the signature `[161,167)`. Confirm a jump to the equation `[190,196)` fails the test. Check exact half-open ends, one completion, no jump on qualifier or brace and two findings on Remove. Run `cargo test -p rattle-tools-core --test contract` and confirm the missing queries.
 - [ ] Define `PairInput` with one target and two file IDs, each with immutable text or an unavailable reason. Implement `analyze(input: &PairInput, limits: Limits) -> Analysis`. Index declarations before resolving references. Attach the originating file ID to every source diagnostic. Keep diagnostics and coverage per pass. Scope all internal handles to the build that created them.
 - [ ] Expose `definition(&self, at: FilePosition) -> Answer<Lookup>` and `complete(&self, at: FilePosition) -> Answer<Vec<Suggestion>>` on `Analysis`. A position carries target, file and byte offset. Answers own their data and include coverage. Distinguish exact, absent, ambiguous, unknown and no applicable site. Offer only public members. Never fabricate a destination for an unresolved name.
 - [ ] Rerun every fixture case. Check that Break still navigates, Move updates spans, Rename follows the new name and an unreadable provider yields `scope.unavailable` with no `spec.missingMember`. Rebuild identical text and reject any stale internal handle. Run `cargo tree -p rattle-tools-core -e normal` and verify no external dependencies. Commit the library workflow.
@@ -259,10 +263,10 @@ target/release/examples/measure_pair --root fixtures/m1/a --server target/releas
 
 **Needs** — 16, 17, 18, 19. **Files** — Create `docs/testing/m1-results.md`. Update `README.md` and the milestone status in `docs/plan.md` only when supported by evidence.
 
-- [ ] Prepare a results table with one row per client and columns for OS/build, adapter and binary revisions, grammar source, offline launch, session count, navigation, completion, diagnostics, recovery, delayed edit, restart, failure behavior and evidence link. Mark omissions untested. Confirm a deliberately missing result prevents sign-off.
+- [ ] Pin the integrated product commit, build identities, configuration, policy and fixture versions for qualification. Prepare a results table with one row per client and columns for OS/build, adapter and binary revisions, grammar source, offline launch, session count, navigation, completion, diagnostics, recovery, delayed edit, restart, failure behavior and evidence link. Mark omissions untested. Confirm a deliberately missing result prevents sign-off.
 - [ ] Run the commands below from a clean checkout after preparing dependencies. Confirm every named test target ran, the CLI reports the pair scope with exit 0 and the core dependency tree contains no host packages. Repeat the CLI with the Remove, Break and Unavailable copies from task 10. Preserve the observed exit statuses.
-- [ ] Repeat the shared offline checks on the same candidate revision in all three editors on macOS arm64. Attach the transcript, test summaries, client evidence, measurements and unresolved limitations. Confirm no source mutation and no unapproved tool execution.
-- [ ] Mark M1 complete only when all required functional cases pass, no stale result or unsafe edit survives, all three client rows are evidenced and the baseline is recorded. Keep missing or failed cells open with reproduction steps. Distinguish provisional latency targets from correctness failures. Commit the evidence and status.
+- [ ] Repeat the shared offline checks on the pinned product revision in all three editors on macOS arm64. Repeat the task 19 measurements if they cover an earlier revision. Attach the transcript, test summaries, client evidence, measurements and unresolved limitations. Confirm no source mutation and no unapproved tool execution.
+- [ ] Mark M1 complete only when all required functional cases pass, no stale result or unsafe edit survives, all three client rows are evidenced and the baseline is recorded. Keep missing or failed cells open with reproduction steps. Distinguish provisional latency targets from correctness failures. Commit only evidence and status in a separately reviewed documentation change linking to the tested product commit. Verify that diff and requalify if any product, test, configuration or policy input changes.
 
 ```sh
 cargo fmt --all -- --check

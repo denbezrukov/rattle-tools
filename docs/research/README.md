@@ -69,11 +69,16 @@ The Git tree also contains one .rt symlink. The 25 Rust-dialect files dominate t
 
 **Dependency experiment.** Enumerate all 512 three-node directed graphs, allowing self-loops, and change each of three providers. Compare a reverse walk with all possible simple paths. Direct-only refresh missed a dependent in 384 of 1,536 cases. The transitive walk matched every time. This tests reachability on a deliberately exhaustive small model. It gives no estimate of real-world frequency or language semantics.
 
-Run the optional [read-only replay](replay.py) from the Rattle Tools root with Python 3.10+ and Git supporting `--no-lazy-fetch`. The argument is a local checkout of the upstream repository containing the pinned objects. It reads Git blobs, checks the CSV endpoints and the plan’s ten positions, and runs both experiments. It never evaluates upstream shell or build files.
+Run the optional [read-only replay](replay.py) from the Rattle Tools root with Python 3.10+ and Git supporting `--no-lazy-fetch`. The argument is a local checkout of the upstream repository containing the pinned objects. It reads Git blobs, checks all twelve relationships against separately reviewed lines and byte columns, verifies the ten positions and roles in the plan, and runs both experiments. It never evaluates upstream shell or build files.
 
 ```sh
 python3 docs/research/replay.py /path/to/anthropics/rattle
+RATTLE_CHECKOUT=/path/to/anthropics/rattle python3 -B -m unittest discover -s docs/research -v
 ```
+
+The [regression suite](test_replay.py) deliberately changes disposable inputs. A token can match while its destination is wrong. The [factory review](factory-review.md#fixture-integrity) records the cases, including all five redirects to the equation. These are checks on hand-reviewed examples. A future resolver must derive the answers from the source with no access to the expected results.
+
+For the [factory staffing comparison](factory-review.md#scope-and-staffing), run `python3 docs/research/staffing.py` with Python 3.10+ and no upstream checkout. It compares task order and human review time on the M1 dependency graph. Its units are hypothetical. The test command above also runs the small scheduling examples.
 
 ### Source revisions
 

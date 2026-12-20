@@ -8,7 +8,7 @@ Start with [one live contract](#live-contract-navigation-in-milestone-1). The fi
 
 ## Decisions and scope
 
-Build a reusable Rust engine that supports everyday editing without a compiler. Prioritize Rattle and support AnTT as a first-class language. Give all three editors the same core capabilities and measure performance from the first milestone. Keep the engine portable so it can migrate to Rattle when the language and host toolchains are ready.
+Build a reusable Rust engine that supports everyday editing without a compiler. Prioritize Rattle and support AnTT as a first-class language. Give all three editors the same core capabilities and measure product performance from milestone 1. Keep the engine portable so it can migrate to Rattle when the language and host toolchains are ready.
 
 The working executable name is `rattle-tools` so it can coexist with `rattle`. Package registration remains open.
 
@@ -44,6 +44,12 @@ The [source comparison and replay](research/README.md) set the order of work. Ea
 | Delegate standalone specifications to the upstream AnTT server | It already offers definitions, hover, semantic tokens and formatting. Its Rust front end can accept a host resolver. | Its [advertised capabilities and import tests](research/iterations.md#what-developers-would-get) leave the cross-language overlay, completion and reverse search to us. Use supported standalone examples for later comparisons. Keep a single owner of both live documents. |
 | Separate semantic implementations in each editor | Maximum use of native APIs. | Repeats name resolution and diagnostics across clients and CI. Use native code for client integration only. |
 
+## Engineering guardrails in milestone 0
+
+Rehearse the [proposed factory workflow](superpowers/specs/2026-12-20-factory-design.md) before the first product PR. Start with one implementer, independent review and explicit human approval for each merge. Pin the task, acceptance criteria and verifier before the change. Demonstrate that correct fixtures pass, deliberate defects fail and a stopped worker cannot advance its work. Keep publication manual while permissions remain unverified.
+
+Use the [100 review passes](research/factory-review.md) as a record of what to challenge. Measure review effort and waiting time during real product work. Reassess once tasks 01–03 have merged and again at 08, 12 and 15. Add parallel workers only after measuring a bottleneck they can relieve. The workflow proposal and its tests do not establish that repository protections are enabled.
+
 ## Live contract navigation in milestone 1
 
 **Deliverable.** On macOS arm64, demonstrate one read-only analysis library, a disk-based check and a stdio server with local VS Code, IntelliJ IDEA and Zed adapters. Use an isolated copy of [A’s caller](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate/a/src/lib.rt#L15-L29) and [A’s specification](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate/a/specs/Lib.antt#L4-L9). No Rattle compiler, Bazel, AnTT executable, network connection or prebuilt project cache is needed to run it.
@@ -64,7 +70,7 @@ The [source comparison and replay](research/README.md) set the order of work. Ea
 
 **Boundary.** The fixture contains imports, trait implementations and async code. Preserve their text and boundaries without claiming full body, SDK, type or proof analysis. Require a second spelling and shifted source locations so a lookup table keyed by `larger` or fixture offsets fails. General project membership, direct call resolution, shadowing, related proofs and complete reverse search enter milestone 2. Writes and public distribution enter milestone 3.
 
-**Implementation order.** Follow the [20 implementation tasks](superpowers/plans/2026-12-20-live-contract-navigation.md) in dependency order. A passing protocol transcript establishes server behavior. Each real editor must also demonstrate that both languages share a session.
+**Implementation order.** Follow the [20 implementation tasks](superpowers/plans/2026-12-20-live-contract-navigation.md) in dependency order. A passing protocol transcript establishes the covered server behavior. Each real editor must also demonstrate that both languages share a session.
 
 | Tasks | Question to settle before moving on |
 |---|---|
@@ -226,6 +232,7 @@ The target is a full Rattle engine, CLI and language server. Minimal editor-spec
 
 | Milestone | Evidence required to advance |
 |---|---|
+| 0. [Engineering guardrails](#engineering-guardrails-in-milestone-0) | Demonstrate the local handoff and negative checks against a human-approved baseline. Record untested controls and keep them disabled. |
 | 1. [Live contract navigation](#live-contract-navigation-in-milestone-1) | Pass the two-file sequence through the library, CLI where applicable, stdio and all three local clients offline on macOS arm64. Retain the transcript, client evidence and cold and warm baselines. |
 | 2. Project-wide navigation | Replace explicit pair membership with literal target discovery and per-file settings. Pass all twelve navigation cases, exact reverse sets, alias, missing-provider and indirect invalidation tests against fresh analysis, including unopened files. Repeat the workflow with the full selection in all three editors. |
 | 3. Toolchain preview | Lint and formatting are deterministic in the CLI and editors. The preview support matrix passes offline installation, failure and interactive tests. Publish explicit unsupported cases. |
@@ -240,7 +247,7 @@ Of these 31 Rattle files, 25 use the [Rust dialect](https://github.com/anthropic
 
 Require formatting fixtures for declaration spacing, block indentation and simple lists, each with a changed and an already formatted case. Add refusal or preservation cases for comments, macros, multiline AnTT and damaged syntax. Include positive and negative examples for every lint. The larger compiler and library trees are additional stress and comparison corpora. Publish their coverage gaps separately.
 
-**Navigation fixtures.** Use the [three-crate example](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate) and [imports example](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/prover/imports/src/lib.rt#L55-L75). Use the [twelve source-based pairs](research/navigation.csv) as the portable expectations. The [replay](research/replay.py) checks their token spans at the pin. The future resolver must establish the relationships independently. Line numbers below are one-based.
+**Navigation fixtures.** Use the [three-crate example](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate) and [imports example](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/prover/imports/src/lib.rt#L55-L75). Use the [twelve source-based pairs](research/navigation.csv) as the portable expectations. The [replay](research/replay.py) checks token spans, relationship kinds and reviewed destinations at the pin. The future resolver must establish the relationships independently. Line numbers below are one-based.
 
 - A lines 20 and 26 lead to the `max` declaration and parameter `x` on line 25.
 - `larger` at A lines 16 and 26, B line 32, B proof line 51 and C spec line 13 leads to A's `specs/Lib.antt` line 8. At A line 26, its zero-based byte column is 31 and its UTF-16 column is 29.
