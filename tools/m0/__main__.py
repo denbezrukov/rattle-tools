@@ -27,6 +27,9 @@ def main():
     trial = commands.add_parser("rehearse", help="run the local failure scenarios")
     trial.add_argument("upstream", type=Path)
     args = parser.parse_args()
+    if args.command in {"scope", "record", "handoff"}:
+        scope.require(Path.cwd() == verify.ROOT == Path(scope.git(verify.ROOT, "rev-parse", "--show-toplevel")),
+                      "run from the checkout root containing this M0 tool")
     if args.command == "scope":
         print(scope.inspect(Path.cwd(), args.base, args.head))
     elif args.command == "verify":

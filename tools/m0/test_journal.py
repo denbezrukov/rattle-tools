@@ -54,9 +54,20 @@ class JournalTests(Assignment):
             self.send(**{**self.grant, "id": "a2"})
         self.assertEqual(journal.current(self.path)["grant"], self.grant)
 
+    def test_cli_must_use_the_policy_from_its_own_checkout(self):
+        # A controller invoked by absolute path can otherwise authorize work
+        # in one repo against a different repo's dependencies and protections.
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", Path(__file__).parent, "record", self.path],
+            cwd=self.repo, env=isolated(), text=True, capture_output=True, input=json.dumps(self.grant),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("checkout root", result.stderr)
+        self.assertFalse(self.path.exists())
+
     def test_competing_processes(self):
         workers = [subprocess.Popen(
-            [sys.executable, "-I", "-B", Path(__file__).parent, "record", self.path],
+            [sys.executable, "-I", "-B", self.cli, "record", self.path],
             cwd=self.repo, env=isolated(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
         ) for _ in range(2)]
@@ -165,7 +176,7 @@ class JournalTests(Assignment):
         for n in range(3):
             self.send(**self.attempt(n))
         result = subprocess.run(
-            [sys.executable, "-I", "-B", Path(__file__).parent, "record", self.path],
+            [sys.executable, "-I", "-B", self.cli, "record", self.path],
             cwd=self.repo, env=isolated(), text=True, capture_output=True, input=json.dumps(self.attempt(3)),
         )
         self.assertEqual(result.returncode, 1)

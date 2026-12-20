@@ -1,6 +1,7 @@
 """Exercise actual committed trees. No diff or path names come from a worker."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import scope
+from verify import ROOT, TOOLS
 
 
 class History(unittest.TestCase):
@@ -18,6 +20,13 @@ class History(unittest.TestCase):
         self.repo = self.root / "trusted"
         self.repo.mkdir()
         self.git("init", "-q", "--template=", "-b", "main")
+        # CLI trials need their own policy and plan in the same checkout.
+        self.cli = self.repo / "tools/m0"
+        shutil.copytree(TOOLS, self.cli, ignore=shutil.ignore_patterns("__pycache__", "test_*.py"))
+        for path in ("docs/research/staffing.py",
+                     "docs/superpowers/plans/2026-12-20-live-contract-navigation.md"):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, self.repo / path)
         self.base = self.commit({"AGENTS.md": "rules", "tools/m0/test.py": "test"})
         self.git("switch", "-qc", "candidate")
 
@@ -74,7 +83,7 @@ class ScopeTests(History):
         with self.assertRaisesRegex(ValueError, "outside"):
             scope.inspect(self.repo, self.base, head, {"src/y.rs"})
         run = subprocess.run(
-            [sys.executable, "-I", "-B", Path(__file__).parent, "scope", self.base, head],
+            [sys.executable, "-I", "-B", self.cli, "scope", self.base, head],
             cwd=self.repo, capture_output=True, text=True, env=scope.isolated(),
         )
         self.assertEqual(run.returncode, 0, run.stderr)
