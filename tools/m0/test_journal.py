@@ -89,6 +89,19 @@ class JournalTests(Assignment):
         self.send(**{**task, "merged": {"01": self.base}})
         self.assertEqual(journal.current(self.path)["grant"]["task"], "02")
 
+    def test_historical_claim_does_not_depend_on_the_current_plan(self):
+        task = {**self.grant, "task": "02", "merged": {"01": self.base}}
+        self.send(**task)
+        self.send(**self.attempt(0))
+        # A later policy change removes an old prerequisite. The journal must
+        # still support withdrawal, while a replacement follows the new plan.
+        with patch("journal.read_plan", return_value={1: set(), 2: set()}):
+            self.send(kind="revoke", claim="a1", reason="plan changed")
+            with self.assertRaisesRegex(ValueError, "prerequisite"):
+                self.send(**{**task, "id": "a2"})
+            self.send(**{**task, "id": "a2", "merged": {}})
+            self.assertEqual(journal.current(self.path)["spent_cents"], 1)
+
     def test_restart_budget(self):
         self.send(**self.grant)
         self.send(**self.attempt(0))

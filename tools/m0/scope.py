@@ -10,7 +10,7 @@ PAIR = {
     "fixtures/m1/a/specs/Lib.antt": "40da35cf50d32c965fb98c8b64a2a478716e3cf9",
 }
 PROTECTED = (".github", "tools", "docs/factory", "docs/research", "docs/superpowers",
-             "docs/plan.md", "CODEOWNERS")
+             "docs/plan.md", "CODEOWNERS", "docs/CODEOWNERS")
 
 
 def require(ok, reason):

@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import time
@@ -40,21 +41,34 @@ def validate_grant(grant):
     oid(grant["base"])
     require(text(grant["ref"]) and grant["ref"].startswith(("refs/m0/", "refs/heads/"))
             and grant["ref"] != "refs/heads/main", "use a dedicated candidate ref")
-    deps = {f"{i:02}": {f"{j:02}" for j in dep} for i, dep in read_plan().items()}
     task, merged = grant["task"], grant["merged"]
-    require(text(task) and task in deps, "unknown task")
-    require(isinstance(merged, dict) and merged.keys() == deps[task], "missing or extra prerequisite")
+    require(text(task) and re.fullmatch(r"[0-9]{2}", task) and task != "00", "invalid task ID")
+    require(isinstance(merged, dict) and all(
+        re.fullmatch(r"[0-9]{2}", key) and "00" < key < task for key in merged
+    ), "invalid prerequisite IDs")
     for sha in merged.values():
         oid(sha)
     for key in ("expires", "limit_cents"):
         require(type(grant[key]) is int and grant[key] > 0, f"invalid {key}")
     paths, checks = grant["paths"], grant["checks"]
     require(isinstance(paths, list) and paths and all(
-        text(p) and not protected(p) and not {"", ".", ".."}.intersection(p.split("/"))
+        text(p) and not {"", ".", ".."}.intersection(p.split("/"))
         for p in paths), "expected exact, relative product paths")
     require(isinstance(checks, dict) and checks and "M0 gate" not in checks
             and all(text(k) and text(v) for k, v in checks.items()),
             "expected task checks in addition to the reserved M0 gate")
+
+
+def check_policy(repo, grant):
+    """Apply today's plan only to work that can advance, never to past events."""
+    trusted_base(repo, grant["base"])
+    deps = {f"{i:02}": {f"{j:02}" for j in dep} for i, dep in read_plan().items()}
+    require(grant["task"] in deps, "unknown task")
+    require(grant["merged"].keys() == deps[grant["task"]], "missing or extra prerequisite")
+    require(not any(protected(path) for path in grant["paths"]), "protected paths need policy review")
+    git(repo, "check-ref-format", grant["ref"])
+    for commit in grant["merged"].values():
+        ancestor(repo, commit, grant["base"])
 
 
 class State:
@@ -150,14 +164,10 @@ def record(path: Path, event: dict, repo: Path) -> None:
         changed = state.apply(event, now)
         # Always permit withdrawal and recording an adverse result.
         if event["kind"] == "claim" or event.get("status") == "pass":
-            trusted_base(repo, state.grant["base"])
+            check_policy(repo, state.grant)
         if not changed:
             return
-        if event["kind"] == "claim":
-            git(repo, "check-ref-format", event["ref"])
-            for commit in event["merged"].values():
-                ancestor(repo, commit, event["base"])
-        elif event["kind"] == "attempt":
+        if event["kind"] == "attempt":
             ancestor(repo, state.grant["base"], event["head"])
         file.write(json.dumps({"at": now, "event": event}, allow_nan=False) + "\n")
         file.flush()

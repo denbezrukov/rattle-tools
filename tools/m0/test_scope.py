@@ -92,6 +92,14 @@ class ScopeTests(History):
         with self.assertRaisesRegex(ValueError, "protected"):
             scope.inspect(self.repo, self.base, head, {"tools/m0/test.py"})
 
+    def test_ownership_files_are_protected_at_all_github_locations(self):
+        for path in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):
+            with self.subTest(path=path):
+                self.assertTrue(scope.protected(path))
+        head = self.candidate({"docs/CODEOWNERS": "* @new", "src/x.rs": "new"})
+        with self.assertRaisesRegex(ValueError, "protected"):
+            scope.inspect(self.repo, self.base, head)
+
     def test_rename_across_boundary(self):
         head = self.candidate({"tools/m0/test.py": None, "outside": "test"})
         with self.assertRaisesRegex(ValueError, "protected"):

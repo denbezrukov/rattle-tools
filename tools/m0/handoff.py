@@ -64,7 +64,7 @@ def check(repo: Path, journal_path: Path, ref: str, evidence: dict) -> None:
     require(attempt and attempt["status"] == "pass", "no passing attempt")
     require(ref == grant["ref"], "candidate ref differs from the grant")
     check_target(repo, grant["base"])
-    git(repo, "check-ref-format", ref)
+    journal.check_policy(repo, grant)
     head = git(repo, "show-ref", "--hash", "--verify", ref)
     base = grant["base"]
     require(attempt["head"] == head, "candidate head changed")
