@@ -90,6 +90,8 @@ python3 -I -B tools/m0 record "$JOURNAL" <<JSON
 JSON
 ```
 
+After recording an attempt, check the current result and commit printed by the CLI. A duplicate delivery leaves the latest result in place. The command can acknowledge an earlier pass while the current candidate remains blocked.
+
 An exhausted limit produces a nonzero exit even when the last result was saved. Preserve the patch, outstanding findings and remaining budget. Report the last reproducible failure and smallest decision needed. No fourth repair is automatic. To stop or release an assignment after handoff, record a withdrawal with the original ID and reason.
 
 ```sh

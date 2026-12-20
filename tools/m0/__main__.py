@@ -40,6 +40,9 @@ def main():
         print("Recorded or already present")
         if event["kind"] == "attempt":
             state = journal.current(args.journal)
+            latest = state["latest"]
+            scope.require(latest and latest["claim"] == event["claim"], "assignment changed after recording")
+            print(f"Current result {latest['status']} at {latest['head']}")
             print(f"Failed repairs {state['repairs']}/3, spent {state['spent_cents']} cents")
     elif args.command == "handoff":
         handoff.check(Path.cwd(), args.journal, args.ref, journal.decode(sys.stdin.read()))

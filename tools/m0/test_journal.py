@@ -65,6 +65,21 @@ class JournalTests(Assignment):
         self.assertIn("checkout root", result.stderr)
         self.assertFalse(self.path.exists())
 
+    def test_cli_reports_latest_result_on_redelivery(self):
+        self.send(**self.grant)
+        old = self.attempt(0, "pass")
+        self.send(**old)
+        blocked = self.attempt(1, "blocked")
+        self.send(**blocked)
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", self.cli, "record", self.path],
+            cwd=self.repo, env=isolated(), text=True, capture_output=True, input=json.dumps(old),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Current result blocked at {self.heads[1]}", result.stdout)
+        self.assertEqual(journal.current(self.path)["latest"], blocked)
+        self.assertEqual(len(self.path.read_text().splitlines()), 3)
+
     def test_competing_processes(self):
         workers = [subprocess.Popen(
             [sys.executable, "-I", "-B", self.cli, "record", self.path],
