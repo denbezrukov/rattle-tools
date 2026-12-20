@@ -1,0 +1,118 @@
+from copy import deepcopy
+import os
+import subprocess
+import time
+
+import handoff
+import journal
+from scope import PAIR, PIN
+from test_scope import History
+
+
+class HandoffTests(History):
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / "private.jsonl"
+        self.ref = "refs/heads/candidate"
+        files = {"src/x.rs": "first"}
+        for path, blob in PAIR.items():
+            files[path] = subprocess.check_output(
+                ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", os.environ["RATTLE_CHECKOUT"],
+                 "cat-file", "blob", blob], text=True,
+            )
+        self.head = self.candidate(files)
+        self.grant = {
+            "kind": "claim", "id": "trial", "owner": "worker", "task": "01", "merged": {},
+            "base": self.base, "paths": list(files), "limit_cents": 10, "expires": int(time.time()) + 600,
+            "approval": "approved task", "verifier": "operator", "checks": {"spans": "correct"},
+        }
+        journal.record(self.path, self.grant, self.repo)
+        self.submit(self.head)
+
+    def submit(self, head):
+        journal.record(self.path, {
+            "kind": "attempt", "claim": "trial", "status": "pass", "head": head,
+            "spent_cents": 1, "evidence": "trial-run",
+        }, self.repo)
+        self.evidence = {
+            "repository": "denbezrukov/rattle-tools", "target": "main", "ref": self.ref,
+            "author": "publisher", "claim": "trial", "base": self.base, "head": head,
+            "integrated": head, "policy": self.base, "fixtures": self.base, "upstream": PIN,
+            "environment": "Python 3", "attempt": "trial-run",
+            "checks": [
+                {"head": head, "name": name, "source": "operator", "status": "pass",
+                 "count": 1, "observed": value, "command": "run check", "evidence": "log"}
+                for name, value in (("spans", "correct"), ("M0 gate", "success"))
+            ],
+            "review": {"head": head, "reviewer": "independent", "behavior": "pass",
+                       "quality": "pass", "blockers": [], "evidence": "review"},
+            "approval": {"head": head, "login": "denbezrukov", "type": "User",
+                         "state": "APPROVED", "evidence": "review link"},
+        }
+
+    def check(self, **overrides):
+        handoff.check(self.repo, self.path, self.ref, {**self.evidence, **overrides})
+
+    def test_stale_head(self):
+        self.check()
+        old = self.evidence["approval"]
+        self.git("switch", "-q", "candidate")
+        changed = self.candidate({"src/x.rs": "revised"})
+        with self.assertRaisesRegex(ValueError, "head"):
+            self.check()
+        self.submit(changed)
+        with self.assertRaisesRegex(ValueError, "approval"):
+            self.check(approval=old)
+        self.check()
+
+    def test_stale_base(self):
+        for key in ("base", "policy", "fixtures", "integrated", "upstream", "claim", "attempt",
+                    "target", "repository", "ref"):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                self.check(**{key: "changed"})
+        self.commit({"another": "integrated"})
+        with self.assertRaisesRegex(ValueError, "base"):
+            self.check()
+
+    def test_evidence(self):
+        cases = self.evidence["checks"]
+        for invalid in [[], cases[:-1], cases[1:], [*cases, cases[0]], None]:
+            with self.subTest(checks=invalid), self.assertRaises(ValueError):
+                self.check(checks=invalid)
+        for key, value in [("count", 0), ("count", True), ("status", "skipped"), ("status", "neutral"),
+                           ("source", "worker"), ("head", self.base), ("observed", "wrong"),
+                           ("evidence", ""), ("command", " "), ("name", "extra")]:
+            altered = deepcopy(cases)
+            altered[0][key] = value
+            with self.subTest(field=key, value=value), self.assertRaises(ValueError):
+                self.check(checks=altered)
+
+    def test_approval(self):
+        for key, value in [("type", "Bot"), ("login", "someone"), ("state", "DISMISSED"),
+                           ("evidence", "")]:
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "approval"):
+                self.check(approval={**self.evidence["approval"], key: value})
+        with self.assertRaisesRegex(ValueError, "approval"):
+            self.check(author="DenBezrukov")
+        for key, value in [("behavior", "fail"), ("quality", "untested"), ("blockers", ["open"]),
+                           ("head", self.base), ("reviewer", "Worker"), ("reviewer", "publisher")]:
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "review"):
+                self.check(review={**self.evidence["review"], key: value})
+
+    def test_revoke_after_review(self):
+        self.check()
+        journal.record(self.path, {"kind": "revoke", "claim": "trial", "reason": "stop"}, self.repo)
+        with self.assertRaisesRegex(ValueError, "active"):
+            self.check()
+
+    def test_declared_paths_cannot_omit_the_actual_change(self):
+        journal.record(self.path, {"kind": "revoke", "claim": "trial", "reason": "narrow"}, self.repo)
+        journal.record(self.path, {**self.grant, "id": "second", "paths": list(PAIR)}, self.repo)
+        self.git("switch", "-q", "candidate")
+        later = self.candidate({"src/x.rs": "outside"})
+        journal.record(self.path, {
+            "kind": "attempt", "claim": "second", "status": "pass", "head": later,
+            "spent_cents": 2, "evidence": "trial-run",
+        }, self.repo)
+        with self.assertRaisesRegex(ValueError, "outside approved"):
+            self.check(claim="second", head=later, integrated=later)

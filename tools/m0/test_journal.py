@@ -115,7 +115,8 @@ class JournalTests(Assignment):
 
     def test_limits(self):
         for key, value in (("limit_cents", 0), ("expires", 1), ("approval", " "),
-                           ("paths", []), ("checks", {}), ("limit_cents", True),
+                           ("paths", []), ("checks", {}), ("checks", {"M0 gate": "success"}),
+                           ("limit_cents", True),
                            ("paths", ["../outside"]), ("verifier", "worker")):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 self.send(**{**self.grant, key: value})

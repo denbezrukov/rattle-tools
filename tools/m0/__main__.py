@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import handoff
 import journal
 import scope
 import verify
@@ -19,6 +20,9 @@ def main():
     checks.add_argument("upstream", type=Path)
     record = commands.add_parser("record", help="append one coordinator event from stdin")
     record.add_argument("journal", type=Path)
+    review = commands.add_parser("handoff", help="check the coordinator's evidence from stdin")
+    review.add_argument("journal", type=Path)
+    review.add_argument("ref")
     args = parser.parse_args()
     if args.command == "scope":
         print(scope.inspect(Path.cwd(), args.base, args.head))
@@ -31,6 +35,9 @@ def main():
         if event["kind"] == "attempt":
             state = journal.current(args.journal)
             print(f"Failed repairs {state['repairs']}/3, spent {state['spent_cents']} cents")
+    elif args.command == "handoff":
+        handoff.check(Path.cwd(), args.journal, args.ref, journal.decode(sys.stdin.read()))
+        print("Local records agree. A human must confirm live settings and perform the merge.")
 
 
 if __name__ == "__main__":

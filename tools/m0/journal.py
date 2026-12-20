@@ -50,8 +50,9 @@ def validate_grant(grant):
     require(isinstance(paths, list) and paths and all(
         text(p) and not protected(p) and not {"", ".", ".."}.intersection(p.split("/"))
         for p in paths), "expected exact, relative product paths")
-    require(isinstance(checks, dict) and checks and all(text(k) and text(v)
-            for k, v in checks.items()), "expected named checks with expected results")
+    require(isinstance(checks, dict) and checks and "M0 gate" not in checks
+            and all(text(k) and text(v) for k, v in checks.items()),
+            "expected task checks in addition to the reserved M0 gate")
 
 
 class State:
