@@ -108,6 +108,9 @@ impl<'a> TokenCursor<'a> {
     }
 
     /// Returns each source leaf, then one empty EOF marker, then `None`.
+    ///
+    /// For input longer than `u32::MAX` bytes, this returns `None` immediately.
+    /// [`Self::diagnostics`] reports [`SourceTooLarge`](crate::DiagnosticCause::SourceTooLarge).
     pub fn next_token(&mut self, language: Language) -> Option<Token> {
         if self.finished {
             return None;
