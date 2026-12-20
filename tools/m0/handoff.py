@@ -1,9 +1,10 @@
 """Check a coordinator's attestations. No identity authentication or remote writes."""
 from pathlib import Path
+import subprocess
 
 import journal
 from journal import text
-from scope import PAIR, PIN, git, inspect, require
+from scope import PAIR, PIN, clean, git, inspect, require
 
 REPOSITORY = "denbezrukov/rattle-tools"
 MAINTAINER = "denbezrukov"
@@ -47,12 +48,23 @@ def decisions(grant, head, evidence):
             "current independent human approval required")
 
 
+def check_target(repo, base):
+    clean(repo)
+    require(git(repo, "rev-parse", "HEAD") == base, "stale trusted base")
+    try:
+        target = git(repo, "show-ref", "--hash", "--verify", "refs/remotes/origin/main")
+    except subprocess.CalledProcessError:
+        raise ValueError("fetch the current target before handoff") from None
+    require(target == base, "fetched target changed")
+
+
 def check(repo: Path, journal_path: Path, ref: str, evidence: dict) -> None:
     require(not journal_path.resolve().is_relative_to(repo.resolve()), "keep the journal outside the repo")
     state = journal.current(journal_path)
     grant, attempt = state["grant"], state["latest"]
     require(attempt and attempt["status"] == "pass", "no passing attempt")
-    require(ref.startswith("refs/") and ref != "refs/heads/main", "use a fetched candidate ref")
+    require(ref == grant["ref"], "candidate ref differs from the grant")
+    check_target(repo, grant["base"])
     git(repo, "check-ref-format", ref)
     head = git(repo, "show-ref", "--hash", "--verify", ref)
     base = grant["base"]
@@ -71,6 +83,7 @@ def check(repo: Path, journal_path: Path, ref: str, evidence: dict) -> None:
                 "missing or changed pilot fixture")
     observations(grant, head, evidence["checks"])
     decisions(grant, head, evidence)
-    require(journal.current(journal_path) == state and git(repo, "rev-parse", "HEAD") == base
+    check_target(repo, base)
+    require(journal.current(journal_path) == state
             and git(repo, "show-ref", "--hash", "--verify", ref) == head,
             "state changed during handoff")

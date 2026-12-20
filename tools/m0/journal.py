@@ -32,12 +32,14 @@ def text(value):
 
 
 def validate_grant(grant):
-    fields = {"kind", "id", "task", "owner", "base", "merged", "paths", "approval",
+    fields = {"kind", "id", "task", "owner", "base", "ref", "merged", "paths", "approval",
               "verifier", "checks", "expires", "limit_cents"}
     require(set(grant) == fields, "missing or unknown grant fields")
     require(all(text(grant[k]) for k in ("id", "owner", "approval", "verifier")), "invalid grant")
     require(grant["owner"].casefold() != grant["verifier"].casefold(), "worker cannot verify")
     oid(grant["base"])
+    require(text(grant["ref"]) and grant["ref"].startswith(("refs/m0/", "refs/heads/"))
+            and grant["ref"] != "refs/heads/main", "use a dedicated candidate ref")
     deps = {f"{i:02}": {f"{j:02}" for j in dep} for i, dep in read_plan().items()}
     task, merged = grant["task"], grant["merged"]
     require(text(task) and task in deps, "unknown task")
@@ -105,8 +107,16 @@ class State:
             return False
         limits = self.check_limits(now)
         require(event["spent_cents"] >= limits["spent_cents"], "spending cannot decrease")
-        require(not any(a["head"] == event["head"] and a["status"] != "blocked"
-                        for a in attempts), "revision already evaluated")
+        previous = [a for a in attempts if a["head"] == event["head"]]
+        # A confirmed failure supersedes a pass, never the reverse. Reassignment
+        # can repeat a successful evaluation only with a fresh evidence record.
+        require(not any(a["status"] == "fail" for a in previous), "revision already failed")
+        if event["status"] == "pass":
+            require(all(a["evidence"] != event["evidence"] for a in previous),
+                    "rechecking a revision requires fresh evidence")
+        if previous and previous[-1]["status"] == "pass" and previous[-1]["claim"] == event["claim"]:
+            require(previous[-1] == self.latest and event["status"] != "pass",
+                    "revision already evaluated")
         attempts.append(event)
         self.latest = event
         return True
@@ -141,6 +151,7 @@ def record(path: Path, event: dict, repo: Path) -> None:
             return
         if event["kind"] == "claim":
             require(event["base"] == git(repo, "rev-parse", "HEAD"), "stale trusted base")
+            git(repo, "check-ref-format", event["ref"])
             for commit in event["merged"].values():
                 ancestor(repo, commit, event["base"])
         elif event["kind"] == "attempt":

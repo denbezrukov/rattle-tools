@@ -6,6 +6,7 @@ import time
 from unittest.mock import patch
 
 import journal
+from scope import isolated
 from test_scope import History
 
 
@@ -17,6 +18,7 @@ class Assignment(History):
         self.path = self.root / "events.jsonl"
         self.grant = {
             "kind": "claim", "id": "a1", "task": "01", "base": self.base, "merged": {},
+            "ref": "refs/heads/candidate",
             "owner": "worker", "approval": "grant-4", "verifier": "operator",
             "checks": {"spans": "both valid"}, "paths": ["src/x.rs"],
             "expires": int(time.time()) + 600, "limit_cents": 100,
@@ -42,7 +44,7 @@ class JournalTests(Assignment):
     def test_competing_processes(self):
         workers = [subprocess.Popen(
             [sys.executable, "-I", "-B", Path(__file__).parent, "record", self.path],
-            cwd=self.repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            cwd=self.repo, env=isolated(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
         ) for _ in range(2)]
         for i, worker in enumerate(workers):
@@ -94,6 +96,37 @@ class JournalTests(Assignment):
         with self.assertRaisesRegex(ValueError, "three"):
             self.send(**{**self.grant, "id": "a3"})
 
+    def test_reassigned_pass_needs_a_fresh_observation(self):
+        self.send(**self.grant)
+        self.send(**self.attempt(0, "pass"))
+        self.send(kind="revoke", claim="a1", reason="reassign")
+        self.send(**{**self.grant, "id": "a2"})
+        with self.assertRaises(ValueError):
+            self.send(**self.attempt(0, "pass", claim="a2"))
+        self.send(**self.attempt(0, "pass", claim="a2", evidence="new check", spent_cents=5))
+        self.assertEqual(journal.current(self.path)["latest"]["evidence"], "new check")
+        self.assertEqual(journal.current(self.path)["spent_cents"], 5)
+
+    def test_blocked_rerun_cannot_restore_an_old_pass(self):
+        self.send(**self.grant)
+        self.send(**self.attempt(0, "pass"))
+        self.send(**self.attempt(0, "blocked", evidence="unavailable"))
+        self.send(kind="revoke", claim="a1", reason="reassign")
+        self.send(**{**self.grant, "id": "a2"})
+        with self.assertRaisesRegex(ValueError, "fresh evidence"):
+            self.send(**self.attempt(0, "pass", claim="a2", spent_cents=2))
+        self.assertIsNone(journal.current(self.path)["latest"])
+        self.send(**self.attempt(0, "pass", claim="a2", evidence="new check", spent_cents=3))
+        self.assertEqual(journal.current(self.path)["latest"]["evidence"], "new check")
+
+    def test_failure_remains_blocking_for_the_next_worker(self):
+        self.send(**self.grant)
+        self.send(**self.attempt(0, "fail"))
+        self.send(kind="revoke", claim="a1", reason="reassign")
+        self.send(**{**self.grant, "id": "a2"})
+        with self.assertRaises(ValueError):
+            self.send(**self.attempt(0, "pass", claim="a2", evidence="new check"))
+
     def test_failure_cannot_be_overwritten(self):
         self.send(**self.grant)
         self.send(**self.attempt(0))
@@ -107,7 +140,7 @@ class JournalTests(Assignment):
             self.send(**self.attempt(n))
         result = subprocess.run(
             [sys.executable, "-I", "-B", Path(__file__).parent, "record", self.path],
-            cwd=self.repo, text=True, capture_output=True, input=json.dumps(self.attempt(3)),
+            cwd=self.repo, env=isolated(), text=True, capture_output=True, input=json.dumps(self.attempt(3)),
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("three unsuccessful repairs", result.stderr)
@@ -130,6 +163,10 @@ class JournalTests(Assignment):
         self.send(**self.attempt(1, spent_cents=100))
         with self.assertRaisesRegex(ValueError, "budget"):
             journal.current(self.path)
+
+    def test_main_cannot_be_a_task_ref(self):
+        with self.assertRaisesRegex(ValueError, "ref"):
+            self.send(**{**self.grant, "ref": "refs/heads/main"})
 
     def test_private_complete_journal(self):
         with self.assertRaisesRegex(ValueError, "outside"):

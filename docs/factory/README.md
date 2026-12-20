@@ -19,11 +19,12 @@ Run the checks offline. No Rattle compiler, Cargo, hosted agent, credentials or 
 
 ```sh
 python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"
-python3 -I -B -m unittest discover -s tools/m0 -v
 python3 -I -B tools/m0 rehearse "$RATTLE_CHECKOUT"
 ```
 
-`verify` reads both reviewed Git blobs, runs the source replay and requires every named research case to pass once. `rehearse` drives the journal, Git inspection and handoff with synthetic identities, temporary inputs and a local bare receiver. Its receiver allows one exact ref update. A connection error is a failed drill. All temporary pushes use local file transport. The receiver hook belongs only to the drill.
+`verify` requires a clean checkout, reads both reviewed Git blobs, runs the source replay and requires every named research case and [guardrail test](../../tools/m0/required-tests.txt) to pass once. Register new guardrail cases in that file through policy review. During development, `python3 -I -B -m unittest discover -s tools/m0 -v` runs the focused suite on a dirty checkout. It cannot provide an acceptance result.
+
+`rehearse` drives the journal, Git inspection and handoff with synthetic identities, temporary inputs and a local bare receiver. Its receiver allows one exact ref update. A connection error is a failed drill. All temporary pushes use local file transport. The receiver hook belongs only to the drill.
 
 ## Assign work
 
@@ -38,10 +39,11 @@ umask 077
 install -d -m 700 "$HOME/.local/state/rattle-tools"
 JOURNAL="$HOME/.local/state/rattle-tools/m0.jsonl"
 BASE=$(git rev-parse HEAD)
+REF="refs/m0/m1-01-a"
 # Set EXPIRES to the approved UTC Unix timestamp in seconds.
 python3 -I -B tools/m0 record "$JOURNAL" <<JSON
 {
-  "kind": "claim", "id": "m1-01-a", "task": "01", "base": "$BASE",
+  "kind": "claim", "id": "m1-01-a", "task": "01", "base": "$BASE", "ref": "$REF",
   "owner": "worker-1", "verifier": "operator-1", "approval": "grant-1",
   "expires": $EXPIRES, "limit_cents": 500, "merged": {},
   "paths": [
@@ -63,18 +65,19 @@ Duplicate delivery of an active grant is harmless. A second assignment is refuse
 The maintainer can open a draft PR to collect checks. Use the [PR template](../../.github/pull_request_template.md). For a real PR, fetch its latest head into an isolated local ref in the operator clone. Refresh the target as well. If the base moved, stop, integrate the change, review the new diff and obtain a fresh grant and evidence as needed.
 
 ```sh
-# Set PR to the numeric pull request ID and use the same BASE and JOURNAL.
-REF="refs/m0/pr-$PR"
+# Set PR to the numeric pull request ID. Keep the assigned REF, BASE and JOURNAL.
 git fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main" \
-  "+refs/pull/$PR/head:$REF"
+  "+refs/pull/$PR/head:$REF" || exit 1
 test "$(git rev-parse refs/remotes/origin/main)" = "$BASE" || exit 1
-CANDIDATE=$(git rev-parse --verify "$REF")
-python3 -I -B tools/m0 scope "$BASE" "$CANDIDATE"
+CANDIDATE=$(git rev-parse --verify "$REF") || exit 1
+python3 -I -B tools/m0 scope "$BASE" "$CANDIDATE" || exit 1
 ```
 
 `scope` checks a complete Git diff. `policy-review` requires separate maintainer review. Never route it through a product grant. `product` only identifies an eligible type of diff. Check the full diff and resolved dependencies manually. An approved verifier must run product-specific tests separately in a disposable, unprivileged environment, never by importing candidate code into the controller. Check both the correct result and an intentional defect. Machine checks for a task are independent of developer tests.
 
 Record one outcome per evaluated candidate with the actual cumulative cost in cents and a durable evidence reference. Use `blocked` for a missing runner, `fail` for confirmed defects and `pass` only with the required passing observations. A failed head cannot be overwritten by a green retry. Attach the reproducer, finding IDs, test-first evidence, commands and correction to the referenced record. Escalate a disputed result to a maintainer.
+
+A confirmed failure supersedes an earlier pass on the current head. Record it immediately. A new assignment may repeat a previously successful evaluation only with fresh evidence. If a failure concerns an earlier superseded candidate, stop and investigate the current candidate before resuming.
 
 ```sh
 python3 -I -B tools/m0 record "$JOURNAL" <<JSON
@@ -120,7 +123,7 @@ JSON
 
 This pilot requires a candidate that includes the base so the tested integration is the candidate itself. The base pins the policy and fixture expectations. A stale result, missing or skipped check, unverified status, wrong source, change outside scope, revoked claim or missing approval blocks handoff. A local success means only that the supplied records agree.
 
-Before merging, the human must directly confirm the current target, live PR head, latest undisputed human approval, task authorization, required job identities, results and branch protections. Recheck after any change. Silences, timeouts and agent verdicts never authorize a merge. Record the actual integrated commit before releasing dependent work.
+Repeat the fetch before the final handoff. The local check compares `origin/main`, the clean checkout and the assigned ref at entry and exit. It cannot detect an unfetched remote update. Stop on any fetch failure. Before merging, the human must directly confirm the current target, live PR branch and head, latest undisputed human approval, task authorization, required job identities, results and branch protections. Recheck after any change. Silence, timeouts and agent verdicts never authorize a merge. Record the actual integrated commit before releasing dependent work.
 
 
 ## GitHub rollout

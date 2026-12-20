@@ -6,6 +6,13 @@ import verify
 
 
 class VerificationTests(unittest.TestCase):
+    def test_pilot_needs_every_named_case(self):
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "cases"):
+            verify.run_pilot(unittest.TestSuite())
+        missing = unittest.FunctionTestCase(lambda: self.skipTest("skipped"))
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "cases"):
+            verify.run_pilot(unittest.TestSuite([missing]))
+
     def test_missing_case(self):
         def sample():
             pass

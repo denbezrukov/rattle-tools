@@ -7,13 +7,14 @@ import sys
 import unittest
 
 import rehearse
+from scope import isolated
 
 
 class RehearsalTests(unittest.TestCase):
     def test_rehearsal(self):
         result = subprocess.run(
             [sys.executable, "-I", "-B", Path(__file__).parent, "rehearse", os.environ["RATTLE_CHECKOUT"]],
-            text=True, capture_output=True, timeout=60,
+            text=True, env=isolated(), capture_output=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         for label in ("wrong target", "protected test", "skipped job", "stale approval",

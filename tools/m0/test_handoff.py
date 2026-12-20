@@ -5,7 +5,7 @@ import time
 
 import handoff
 import journal
-from scope import PAIR, PIN
+from scope import PAIR, PIN, isolated
 from test_scope import History
 
 
@@ -14,16 +14,18 @@ class HandoffTests(History):
         super().setUp()
         self.path = self.root / "private.jsonl"
         self.ref = "refs/heads/candidate"
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
         files = {"src/x.rs": "first"}
         for path, blob in PAIR.items():
             files[path] = subprocess.check_output(
                 ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", os.environ["RATTLE_CHECKOUT"],
-                 "cat-file", "blob", blob], text=True,
+                 "cat-file", "blob", blob], text=True, env=isolated(),
             )
         self.head = self.candidate(files)
         self.grant = {
             "kind": "claim", "id": "trial", "owner": "worker", "task": "01", "merged": {},
-            "base": self.base, "paths": list(files), "limit_cents": 10, "expires": int(time.time()) + 600,
+            "base": self.base, "ref": self.ref, "paths": list(files),
+            "limit_cents": 10, "expires": int(time.time()) + 600,
             "approval": "approved task", "verifier": "operator", "checks": {"spans": "correct"},
         }
         journal.record(self.path, self.grant, self.repo)
@@ -103,6 +105,35 @@ class HandoffTests(History):
         self.check()
         journal.record(self.path, {"kind": "revoke", "claim": "trial", "reason": "stop"}, self.repo)
         with self.assertRaisesRegex(ValueError, "active"):
+            self.check()
+
+    def test_fetched_target_and_trusted_checkout_must_remain_current(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        with self.assertRaisesRegex(ValueError, "target"):
+            self.check()
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        with self.assertRaisesRegex(ValueError, "target"):
+            self.check()
+
+    def test_dirty_control_file_blocks_handoff(self):
+        (self.repo / "AGENTS.md").write_text("unreviewed rules")
+        with self.assertRaisesRegex(ValueError, "clean"):
+            self.check()
+
+    def test_same_commit_on_wrong_ref_is_not_authorized(self):
+        other = "refs/heads/wrong-task"
+        self.git("update-ref", other, self.head)
+        with self.assertRaisesRegex(ValueError, "ref"):
+            handoff.check(self.repo, self.path, other, {**self.evidence, "ref": other})
+
+    def test_confirmed_failure_invalidates_a_previous_pass(self):
+        self.check()
+        failure = {"kind": "attempt", "claim": "trial", "status": "fail", "head": self.head,
+                   "spent_cents": 2, "evidence": "reproducer"}
+        journal.record(self.path, failure, self.repo)
+        journal.record(self.path, failure, self.repo)
+        self.assertEqual(journal.current(self.path)["repairs"], 0)
+        with self.assertRaisesRegex(ValueError, "passing attempt"):
             self.check()
 
     def test_declared_paths_cannot_omit_the_actual_change(self):

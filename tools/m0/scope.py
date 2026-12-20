@@ -18,13 +18,19 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def isolated() -> dict[str, str]:
+    """Keep local commands away from caller Git paths, templates and credentials."""
+    return {"PATH": os.environ["PATH"], "LC_ALL": "C", "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0"}
+
+
 def git(repo: Path, *args: str) -> str:
     """Use only the named repository, never a caller's index or replacement objects."""
     return subprocess.check_output(
         ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", repo,
          "-c", "core.hooksPath=/dev/null", *args],
-        env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull,
-             "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "file"},
+        env=isolated(),
         stderr=subprocess.PIPE,
     ).decode("utf-8").rstrip("\n")
 
@@ -45,6 +51,11 @@ def protected(path: str) -> bool:
     return path.split("/")[-1] == "AGENTS.md" or any(
         path == name or path.startswith(name + "/") for name in PROTECTED
     )
+
+
+def clean(repo: Path) -> None:
+    require(not git(repo, "status", "--porcelain", "--untracked-files=all",
+                    "--ignore-submodules=none"), "trusted checkout must be clean")
 
 
 def inspect(repo: Path, base: str, head: str, allowed: set[str] | None = None) -> str:

@@ -1,9 +1,11 @@
 """Exercise actual committed trees. No diff or path names come from a worker."""
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import scope
 
@@ -15,16 +17,13 @@ class History(unittest.TestCase):
         self.root = Path(tmp.name)
         self.repo = self.root / "trusted"
         self.repo.mkdir()
-        self.git("init", "-q", "-b", "main")
+        self.git("init", "-q", "--template=", "-b", "main")
         self.base = self.commit({"AGENTS.md": "rules", "tools/m0/test.py": "test"})
         self.git("switch", "-qc", "candidate")
 
     def git(self, *args):
-        return subprocess.check_output(
-            ["git", "-C", self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
-             "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", *args],
-            text=True,
-        ).strip()
+        return scope.git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                         "-c", "commit.gpgSign=false", *args)
 
     def commit(self, files):
         for name, contents in files.items():
@@ -45,6 +44,29 @@ class History(unittest.TestCase):
 
 
 class ScopeTests(History):
+    def test_inherited_git_state_cannot_redirect_a_trial(self):
+        # Both the caller and the trial live in this temporary directory.
+        caller = self.root / "caller"
+        caller.mkdir()
+        scope.git(caller, "init", "--template=", "-q", "-b", "unrelated")
+        (caller / "sentinel").write_text("staged")
+        scope.git(caller, "add", "sentinel")
+        scope.git(caller, "-c", "user.name=Demo", "-c", "user.email=demo@example.invalid",
+                  "commit", "-qm", "sentinel")
+        index = caller / ".git/index"
+
+        def snapshot():
+            return (scope.git(caller, "symbolic-ref", "HEAD"),
+                    scope.git(caller, "for-each-ref"), index.read_bytes())
+
+        before = snapshot()
+        (caller / "sentinel").write_text("unstaged")
+        with patch.dict(os.environ, GIT_DIR=str(caller / ".git"), GIT_WORK_TREE=str(caller),
+                        GIT_INDEX_FILE=str(index)):
+            self.git("switch", "-qc", "probe")
+            self.git("add", "-A")
+        self.assertEqual(snapshot(), before)
+
     def test_scope(self):
         head = self.candidate({"src/x.rs": "new"})
         self.assertEqual(scope.inspect(self.repo, self.base, head), "product")
@@ -53,7 +75,7 @@ class ScopeTests(History):
             scope.inspect(self.repo, self.base, head, {"src/y.rs"})
         run = subprocess.run(
             [sys.executable, "-I", "-B", Path(__file__).parent, "scope", self.base, head],
-            cwd=self.repo, capture_output=True, text=True,
+            cwd=self.repo, capture_output=True, text=True, env=scope.isolated(),
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.strip(), "product")

@@ -1,6 +1,5 @@
 """Independent, read-only M0 checks. Only import tests from the trusted checkout."""
 from collections import Counter
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,9 +9,10 @@ import unittest
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from scope import PAIR, PIN, git, require
+from scope import PAIR, PIN, clean, git, isolated, require
 
 ROOT = Path(__file__).resolve().parents[2]
+TOOLS = Path(__file__).resolve().parent
 RESEARCH = ROOT / "docs" / "research"
 # Changing these names is a separate policy review. Discovery alone accepts zero tests.
 CASES = {
@@ -50,10 +50,15 @@ def require_success(results: dict) -> None:
             "expected explicit success from both scope and baseline jobs")
 
 
+def run_pilot(suite: unittest.TestSuite) -> None:
+    required = (TOOLS / "required-tests.txt").read_text(encoding="utf-8").splitlines()
+    require(len(required) == len(set(required)), "duplicate pilot cases")
+    run_cases(suite, set(required))
+
+
 def baseline(upstream: Path) -> None:
     upstream = upstream.resolve(strict=True)
-    require(not git(ROOT, "status", "--porcelain", "--", "docs/plan.md", "docs/research"),
-            "use an unchanged, approved research checkout")
+    clean(ROOT)
     for path, blob in PAIR.items():
         relative = path.removeprefix("fixtures/m1/")
         source = f"rattle/tests/programs/separate/{relative}"
@@ -61,12 +66,13 @@ def baseline(upstream: Path) -> None:
         require(entry == f"100644 blob {blob}\t{source}", f"unexpected upstream blob for {path}")
         require(git(upstream, "cat-file", "-t", blob) == "blob", f"missing blob for {path}")
     print(f"Trusted base {git(ROOT, 'rev-parse', 'HEAD')}, Rattle {PIN}, both blobs match", flush=True)
-    env = {"PATH": os.environ["PATH"], "RATTLE_CHECKOUT": str(upstream),
-           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "file"}
+    env = {**isolated(), "RATTLE_CHECKOUT": str(upstream)}
     subprocess.run([sys.executable, "-I", "-B", RESEARCH / "replay.py", upstream],
                    env=env, check=True)
     subprocess.run([sys.executable, "-I", "-B", Path(__file__)], env=env, check=True)
+    clean(ROOT)
 
 
 if __name__ == "__main__":
-    run_cases(unittest.defaultTestLoader.discover(str(RESEARCH)), CASES)
+    run_cases(unittest.TestLoader().discover(str(RESEARCH)), CASES)
+    run_pilot(unittest.TestLoader().discover(str(TOOLS)))

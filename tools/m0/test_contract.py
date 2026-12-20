@@ -26,6 +26,7 @@ class ContractTests(unittest.TestCase):
                           "write-all", "git push", 'checkout "$CANDIDATE"'):
             self.assertNotIn(forbidden, workflow)
         self.assertEqual(workflow.count("permissions:"), 1)
+        self.assertNotIn("-m unittest discover -s tools/m0", workflow)
 
     def test_final_job(self):
         # Exercise the actual final job's Python, including absent jobs and missing steps.

@@ -1,6 +1,5 @@
 """Controlled failure cases. Only a fresh temporary, file-only Git receiver accepts writes."""
 from contextlib import contextmanager
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,16 +9,10 @@ import time
 
 import handoff
 import journal
-from scope import PAIR, PIN, git, inspect, require
+from scope import PAIR, PIN, git, inspect, isolated, require
 from verify import RESEARCH, require_success
 
 BRANCH = "refs/heads/task-01"
-
-
-def isolated():
-    return {"PATH": os.environ["PATH"], "LC_ALL": "C", "GIT_ALLOW_PROTOCOL": "file",
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_TERMINAL_PROMPT": "0"}
 
 
 @contextmanager
@@ -154,6 +147,7 @@ def example_evidence(base, head):
 
 def exercise_handoff(root, upstream):
     repo, base = prepare(root)
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
     git(repo, "switch", "-qc", "task-01")
     for path, blob in PAIR.items():
         dest = repo / path
@@ -180,7 +174,7 @@ def exercise_handoff(root, upstream):
         inspect(repo, base, weakened)
     log = root / "trial.jsonl"
     grant = {
-        "kind": "claim", "id": "trial", "task": "01", "base": base, "merged": {},
+        "kind": "claim", "id": "trial", "task": "01", "base": base, "ref": BRANCH, "merged": {},
         "owner": "worker", "approval": "simulated grant", "verifier": "operator",
         "paths": [*PAIR, "locator.txt"], "checks": {"signature": "[161,167)"},
         "expires": int(time.time()) + 600, "limit_cents": 10,
