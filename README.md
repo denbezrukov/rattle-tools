@@ -1,0 +1,21 @@
+# Rattle Tools
+
+An independent developer toolchain for [Rattle and AnTT](https://github.com/anthropics/rattle), starting with a shared Rust engine, a command-line interface, and editor support for VS Code, IntelliJ IDEA, and Zed.
+
+**Status — planning.** This repository contains the [project plan](docs/plan.md). There is no software to install yet.
+
+## The first workflow
+
+Open a Rattle project without installing the compiler, Bazel, or AnTT. Follow [`specs.larger` in a Rattle contract](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate/a/src/lib.rt#L25-L28) to [its AnTT definition](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate/a/specs/Lib.antt#L8-L9). Edit the specification and see completion and diagnostics update in the caller before saving.
+
+The same analysis should power editor navigation, linting, formatting, and CI checks. Formal verification will be a separate, optional integration.
+
+## Project plan
+
+- [Scope](docs/plan.md#decisions-and-scope) and [proposed commands](docs/plan.md#proposed-command-line)
+- [Parser, semantic analysis, and workspace model](docs/plan.md#architecture)
+- [VS Code, IntelliJ IDEA, and Zed](docs/plan.md#editor-contracts-and-distribution)
+- [Migration from Rust to Rattle](docs/plan.md#moving-the-implementation-to-rattle)
+- [Milestones and acceptance criteria](docs/plan.md#how-to-decide-whether-it-works)
+
+This is a community project, independent of Anthropic.
