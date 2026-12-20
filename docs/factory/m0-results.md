@@ -1,11 +1,11 @@
 # M0 qualification record
 
-**20 December 2026 · Local checks passed. Human acceptance is open.** The pilot exercised one assignment in disposable repositories. All identities, grants, reviews and spending in those trials were synthetic. No production write or merge was attempted.
+**20 December 2026 · Local checks passed. Human acceptance is open.** The pilot exercised assignments in disposable repositories. The trials used synthetic identities, grants, approvals and spending. All push tests ran against a temporary local receiver.
 
 | Input | Tested value |
 |---|---|
 | Starting point on `main` | `a213ae4573390d9650ac23770354e5a6c2b28471` |
-| Candidate containing the corrected controls | `2b2446c2fb39043b751c5bd0b7c4c5c0b0f41246` |
+| Candidate containing the corrected controls | `01b1bf2f969ad4c97ecf09580dba946b77b0c132` |
 | Rattle revision | `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
 | `a/src/lib.rt` | `c036b08b5dd022f51c2407de0084afdebe561ef9` |
 | `a/specs/Lib.antt` | `40da35cf50d32c965fb98c8b64a2a478716e3cf9` |
@@ -18,10 +18,10 @@ The [plan](../superpowers/plans/2026-12-20-factory-pilot.md) separates implement
 
 | Command | Required and observed |
 |---|---|
-| `python3 -I -B -m unittest discover -s tools/m0 -v` | 41 of 41 guardrail tests passed without skips. |
-| `python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"` | Both pinned blobs matched. All 12 research tests and all [41 named guardrail tests](../../tools/m0/required-tests.txt) passed exactly once in this run. |
+| `python3 -I -B -m unittest discover -s tools/m0 -v` | 54 of 54 guardrail tests passed without skips. |
+| `python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"` | Both pinned blobs matched. All 12 research tests and all [54 named guardrail tests](../../tools/m0/required-tests.txt) passed exactly once in this run. |
 | `python3 -I -B tools/m0 rehearse "$RATTLE_CHECKOUT"` | All 14 outcomes below matched. The process exited successfully. |
-| `actionlint .github/workflows/m0.yml` and `git diff --check a213ae4 2b2446c` | No diagnostics. |
+| `actionlint .github/workflows/m0.yml` and `git diff --check a213ae4 01b1bf2` | No diagnostics. |
 
 The [replay](../research/replay.py) matched 24 endpoints, 12 relationships and all ten roles. Across 100 edit comparisons, nine byte offsets and three source positions moved. Propagating through the full dependency graph missed zero of 1,536 cases. Direct dependencies alone missed 384. Five additional mutations to the plan column, source span, target span, offset adjustment and reverse traversal each produced the intended failure.
 
@@ -57,7 +57,20 @@ The independent review of `1697902` requested changes on behavior and implementa
 | Discovery alone could accept a missing or skipped test. | In two clean temporary clones, deactivating `test_scope` gave 40 passing tests. Skipping it gave 41 tests with one skip. Ordinary discovery exited 0 in both. The [verifier](../../tools/m0/verify.py) exited 1 in both. |
 | A later failure could leave a pass active. Reassignment could also block a legitimate rerun. | [Journal tests](../../tools/m0/test_journal.py) preserved the confirmed failure, required fresh evidence after reassignment or a blocked rerun and kept costs and failures across restarts. |
 
-The reruns establish local regression coverage. Independent approval of the corrected change and this evidence is still outstanding.
+The follow-up review of `b16c665` found that some records could appear valid after a change of base, owner or task plan. The subsequent checks on `4517cab` covered the following cases.
+
+| Trial | Result |
+|---|---|
+| Advance the base from A to B while the candidate stays at C. | The diff shrank from three files to one. Resubmitting the old checks, review or approval individually failed. Fresh records for the new change passed. |
+| Retry a blocked run or reassign a task. | Previous check rows failed against a different attempt. Previously recorded contributors could not verify or review the same task after reassignment. Changing case or adding `@` could not disguise self-approval. |
+| Edit the task plan, or invoke the tool from a different checkout. | The controller refused both attempts to issue a grant. After a committed prerequisite change it could revoke the old grant and check a new grant under the revised plan. |
+| Switch the controller to another clean commit during verification. | Individual tests passed, then the verifier rejected the changed base. A clean run on an unchanged base succeeded. |
+| Change `docs/CODEOWNERS` alongside product code. | The verifier rejected the mixed change. The ownership check covers all three GitHub locations. |
+| Remove or skip a required guardrail test in disposable clones. | Plain discovery reported success with 52 tests or 53 including one skip. The full verifier exited 1 in both runs. |
+
+The independent agent review of `4517cab` passed both behavioral compliance and implementation quality for the manual pilot. The reviewer also found that acknowledging a duplicate pass could leave an operator unsure which result was current. In `01b1bf2`, redelivery printed the latest blocked status and commit while preserving the original journal entries.
+
+**Final independent review of `01b1bf2`.** The reviewer passed behavioral compliance and implementation quality with no open findings for the manual pilot. In four trials, redelivering an old pass after a block or failure, on either the same or a new head, preserved the journal byte for byte and left handoff blocked. The reviewer independently confirmed all 54 guardrail tests, 12 research tests and 14 rehearsal outcomes. Human approval and live GitHub enforcement remain separate.
 
 ## Workflow and operator checks
 
@@ -67,8 +80,8 @@ The reruns establish local regression coverage. Independent approval of the corr
 
 ## What remains open
 
-Read-only GitHub checks on 20 December found `main` at the starting point above, unprotected, with no active branch rules or installed workflows. The only listed collaborator was `@denbezrukov`. Requests for Actions permissions and detailed branch protection returned HTTP 403. No remote setting changed.
+Before publication, read-only GitHub checks on 20 December found `main` at the starting point above, unprotected, with no active branch rules or installed workflows. The only listed collaborator was `@denbezrukov`. Requests for Actions permissions and detailed branch protection returned HTTP 403. The pilot leaves the ruleset disabled.
 
-1. An independent reviewer must reassess the corrected change. The maintainer must accept the baseline, expected answers and policy before granting M1 task 01. Real human decisions, costs and review waiting time were unmeasured.
+1. The maintainer must accept the baseline, expected answers and policy before granting M1 task 01. Real approval decisions, costs and review waiting time were unmeasured.
 2. Keep publication manual. Arrange an eligible human approver distinct from the PR author. If the sole owner authored the PR, keep it in draft pending an eligible independent human. Verify the live PR head, target, review, checks and integration revision before a human merges.
 3. Follow the [rollout procedure](README.md#github-rollout) before enabling enforcement. The local receiver demonstrates the intended policy only. Hosted CI, reviewer eligibility, credential isolation, bypass rights and actual server-side denials remain unverified. Keep automatic publication and merging disabled.

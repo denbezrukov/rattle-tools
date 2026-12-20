@@ -107,10 +107,11 @@ Run all commands from the repository root. Set `RATTLE_CHECKOUT` to a local Ratt
 
 ## Qualification
 
-The [qualification record](../../factory/m0-results.md) identifies the tested revision `2b2446c`, results and remaining controls. Requalify after any executable or policy correction.
+The [qualification record](../../factory/m0-results.md) identifies the tested revision `01b1bf2`, results and remaining controls. Requalify after any executable or policy correction.
 
-- [x] `python3 -I -B -m unittest discover -s tools/m0 -v` passed all 41 guardrail tests without skips.
+- [x] `python3 -I -B -m unittest discover -s tools/m0 -v` passed all 54 guardrail tests without skips.
 - [x] `python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"` confirmed the pinned baseline and both named suites.
 - [x] `python3 -I -B tools/m0 rehearse "$RATTLE_CHECKOUT"` demonstrated all 14 positive and negative controls.
 - [x] Check the full diff, documentation links and CI definition. Obtain independent behavior and implementation feedback. Reproduce the findings, correct them and requalify locally.
-- [ ] Obtain independent review of the corrected change and evidence. A maintainer separately accepts the baseline, verifies reviewer eligibility and checks live permissions before enabling any remote capability.
+- [x] Obtain independent review of the corrected controls and test results for the manual pilot.
+- [ ] A maintainer separately accepts the baseline, verifies reviewer eligibility and checks live permissions before enabling enforcement or automated publication.
