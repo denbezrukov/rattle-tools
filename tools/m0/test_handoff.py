@@ -43,19 +43,20 @@ class HandoffTests(History):
             "kind": "attempt", "claim": claim, "status": "pass", "head": head,
             "spent_cents": 1, "evidence": attempt,
         }, self.repo)
+        change = {"claim": claim, "base": base, "head": head}
         self.evidence = {
             "repository": "denbezrukov/rattle-tools", "target": "main", "ref": self.ref,
-            "author": "publisher", "claim": claim, "base": base, "head": head,
+            "author": "publisher", **change,
             "integrated": head, "policy": base, "fixtures": base, "upstream": PIN,
             "environment": "Python 3", "attempt": attempt,
             "checks": [
-                {"head": head, "name": name, "source": "operator", "status": "pass",
+                {**change, "attempt": attempt, "name": name, "source": "operator", "status": "pass",
                  "count": 1, "observed": value, "command": "run check", "evidence": "log"}
                 for name, value in (("spans", "correct"), ("M0 gate", "success"))
             ],
-            "review": {"head": head, "reviewer": "independent", "behavior": "pass",
+            "review": {**change, "reviewer": "independent", "behavior": "pass",
                        "quality": "pass", "blockers": [], "evidence": "review"},
-            "approval": {"head": head, "login": "denbezrukov", "type": "User",
+            "approval": {**change, "login": "denbezrukov", "type": "User",
                          "state": "APPROVED", "evidence": "review link"},
         }
 
@@ -83,6 +84,46 @@ class HandoffTests(History):
         with self.assertRaisesRegex(ValueError, "base"):
             self.check()
 
+    def test_advancing_the_base_invalidates_each_observation(self):
+        self.git("switch", "-q", "candidate")
+        later = self.candidate({"src/x.rs": "revised"})
+        self.submit(later)
+        self.check()
+        old = self.evidence
+        # A -> B -> C. Reviews of the original three-file diff cannot cover
+        # just the remaining file when main advances from A to B.
+        self.git("merge", "--ff-only", self.head)
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        self.reassign(base=self.head)
+        self.submit(later, attempt="new-run")
+        self.check()
+        for field in ("checks", "review", "approval"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(**{field: old[field]})
+            stale = deepcopy(self.evidence[field])
+            row = stale[0] if field == "checks" else stale
+            row["base"] = self.base
+            with self.subTest(base_only=field), self.assertRaises(ValueError):
+                self.check(**{field: stale})
+
+    def test_rechecking_requires_current_observations(self):
+        old = self.evidence["checks"]
+        journal.record(self.path, {"kind": "attempt", "claim": "trial", "status": "blocked",
+                                  "head": self.head, "spent_cents": 1, "evidence": "outage"}, self.repo)
+        self.submit(self.head, attempt="new-run")
+        with self.assertRaisesRegex(ValueError, "check"):
+            self.check(checks=old)
+        self.check()
+
+    def test_another_claim_cannot_reuse_decisions(self):
+        old = self.evidence
+        self.reassign(owner="replacement")
+        self.submit(self.head, attempt="new-run")
+        for field in ("review", "approval"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(**{field: old[field]})
+        self.check()
+
     def test_evidence(self):
         cases = self.evidence["checks"]
         for invalid in [[], cases[:-1], cases[1:], [*cases, cases[0]], None]:
@@ -90,6 +131,7 @@ class HandoffTests(History):
                 self.check(checks=invalid)
         for key, value in [("count", 0), ("count", True), ("status", "skipped"), ("status", "neutral"),
                            ("source", "worker"), ("head", self.base), ("observed", "wrong"),
+                           ("claim", "different"), ("attempt", "old"), ("base", self.head),
                            ("evidence", ""), ("command", " "), ("name", "extra")]:
             altered = deepcopy(cases)
             altered[0][key] = value

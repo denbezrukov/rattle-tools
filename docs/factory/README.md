@@ -22,7 +22,7 @@ python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"
 python3 -I -B tools/m0 rehearse "$RATTLE_CHECKOUT"
 ```
 
-`verify` requires a clean checkout, reads both reviewed Git blobs, runs the source replay and requires every named research case and [guardrail test](../../tools/m0/required-tests.txt) to pass once. Register new guardrail cases in that file through policy review. During development, `python3 -I -B -m unittest discover -s tools/m0 -v` runs the focused suite on a dirty checkout. It cannot provide an acceptance result.
+`verify` requires a clean checkout at the same commit at the beginning and end of the run. It reads both reviewed Git blobs, runs the source replay and requires every named research case and [guardrail test](../../tools/m0/required-tests.txt) to pass once. Register new guardrail cases in that file through policy review. During development, `python3 -I -B -m unittest discover -s tools/m0 -v` runs the focused suite on a dirty checkout. It cannot provide an acceptance result.
 
 `rehearse` drives the journal, Git inspection and handoff with synthetic identities, temporary inputs and a local bare receiver. Its receiver allows one exact ref update. A connection error is a failed drill. All temporary pushes use local file transport. The receiver hook belongs only to the drill.
 
@@ -58,7 +58,11 @@ python3 -I -B tools/m0 record "$JOURNAL" <<JSON
 JSON
 ```
 
+Use one stable account ID per person or worker. Case differences and a leading `@` do not make someone a different contributor. A worker who recorded an attempt remains a contributor to that task after reassignment. Contributors cannot verify, review or approve their own work. The maintainer must also check for contributions outside the journal.
+
 Duplicate delivery of an active grant is harmless. A second assignment is refused. Revoke a stopped worker before reassigning. The next grant needs a new ID. Keep limits cumulative for that task. A disconnected runner consumes time and suspends the attempt. If costs cannot be established, stop unattended execution.
+
+Claims, passing attempts and handoffs require the clean approved base and its current task dependencies. You can still withdraw a grant after a plan change. The journal preserves earlier attempts and spending without applying new prerequisites to old grants.
 
 ## Check the candidate
 
@@ -97,6 +101,8 @@ printf '%s\n' '{"kind":"revoke","claim":"m1-01-a","reason":"withdrawn by maintai
 
 For an **active** assignment only, collect independent evidence and explicit human approval for the exact change. Skip the withdrawal example above on the successful path. The verifier checks the expected job source and run, including that named cases actually ran. The reviewer must have made no contribution to the change. Every example reference below represents a record the operator must actually inspect.
 
+Record the claim, base and head on each check, review and approval. Include the attempt reference on each check. A new base can change the diff even if the head stays the same. In that case, obtain new checks and decisions. Never relabel old records to fit a new grant.
+
 ```sh
 python3 -I -B tools/m0 handoff "$JOURNAL" "$REF" <<JSON
 {
@@ -106,16 +112,20 @@ python3 -I -B tools/m0 handoff "$JOURNAL" "$REF" <<JSON
   "policy":"$BASE","fixtures":"$BASE","upstream":"3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "environment":"reviewed host, OS and toolchain record",
   "checks":[
-    {"name":"source","source":"operator-1","head":"$CANDIDATE","status":"pass",
+    {"name":"source","source":"operator-1","status":"pass",
+     "claim":"m1-01-a","base":"$BASE","head":"$CANDIDATE","attempt":"run-1",
      "command":"cargo test -p rattle-tools-core --test source","count":2,
      "observed":"pinned_inputs and checked_spans passed","evidence":"source-log-1"},
-    {"name":"M0 gate","source":"operator-1","head":"$CANDIDATE","status":"pass",
+    {"name":"M0 gate","source":"operator-1","status":"pass",
+     "claim":"m1-01-a","base":"$BASE","head":"$CANDIDATE","attempt":"run-1",
      "command":"inspect the two successful jobs and the M0 gate","count":1,
      "observed":"success","evidence":"actions-run-1"}
   ],
-  "review":{"reviewer":"reviewer-1","head":"$CANDIDATE","behavior":"pass",
+  "review":{"claim":"m1-01-a","base":"$BASE","head":"$CANDIDATE",
+            "reviewer":"reviewer-1","behavior":"pass",
             "quality":"pass","blockers":[],"evidence":"independent-review-1"},
-  "approval":{"login":"denbezrukov","type":"User","head":"$CANDIDATE",
+  "approval":{"claim":"m1-01-a","base":"$BASE","head":"$CANDIDATE",
+              "login":"denbezrukov","type":"User",
               "state":"APPROVED","evidence":"human-review-1"}
 }
 JSON

@@ -128,19 +128,20 @@ def exercise_navigation(root, upstream):
 
 def example_evidence(base, head):
     """Synthetic controller input for a repository that exists only during this drill."""
+    change = {"claim": "trial", "base": base, "head": head}
     return {
         "repository": handoff.REPOSITORY, "target": "main", "ref": BRANCH,
-        "author": "sample-publisher", "claim": "trial", "base": base, "head": head,
+        "author": "sample-publisher", **change,
         "integrated": head, "policy": base, "fixtures": base, "upstream": PIN,
         "environment": "local simulation", "attempt": "sample-run",
         "checks": [
-            {"head": head, "name": name, "source": "operator", "status": "pass",
+            {**change, "attempt": "sample-run", "name": name, "source": "operator", "status": "pass",
              "count": 1, "observed": value, "command": "simulation", "evidence": "sample-log"}
             for name, value in (("signature", "[161,167)"), ("M0 gate", "success"))
         ],
-        "review": {"head": head, "reviewer": "sample-reviewer", "behavior": "pass",
+        "review": {**change, "reviewer": "sample-reviewer", "behavior": "pass",
                    "quality": "pass", "blockers": [], "evidence": "synthetic review"},
-        "approval": {"head": head, "login": handoff.MAINTAINER, "type": "User",
+        "approval": {**change, "login": handoff.MAINTAINER, "type": "User",
                      "state": "APPROVED", "evidence": "simulated, no human approval"},
     }
 
