@@ -80,6 +80,12 @@ class ScopeTests(History):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.strip(), "product")
 
+    def test_scope_requires_a_clean_base(self):
+        head = self.candidate({"src/x.rs": "new"})
+        (self.repo / "AGENTS.md").write_text("unreviewed policy")
+        with self.assertRaisesRegex(ValueError, "clean"):
+            scope.inspect(self.repo, self.base, head)
+
     def test_policy_requires_separate_review(self):
         head = self.candidate({"tools/m0/test.py": "different"})
         self.assertEqual(scope.inspect(self.repo, self.base, head), "policy-review")

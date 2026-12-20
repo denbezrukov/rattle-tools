@@ -4,7 +4,7 @@ import subprocess
 
 import journal
 from journal import text
-from scope import PAIR, PIN, clean, git, inspect, require
+from scope import PAIR, PIN, git, inspect, require, trusted_base
 
 REPOSITORY = "denbezrukov/rattle-tools"
 MAINTAINER = "denbezrukov"
@@ -49,8 +49,7 @@ def decisions(grant, head, evidence):
 
 
 def check_target(repo, base):
-    clean(repo)
-    require(git(repo, "rev-parse", "HEAD") == base, "stale trusted base")
+    trusted_base(repo, base)
     try:
         target = git(repo, "show-ref", "--hash", "--verify", "refs/remotes/origin/main")
     except subprocess.CalledProcessError:

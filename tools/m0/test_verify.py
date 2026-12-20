@@ -1,8 +1,22 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import verify
+from test_scope import History
+
+
+class CheckoutTests(History):
+    def test_baseline_cannot_change_mid_run(self):
+        self.candidate({"AGENTS.md": "revised policy"})
+        # Move the clean checkout between the replay and the child test suite.
+        with patch.object(verify, "ROOT", self.repo), patch.object(verify, "subprocess") as child:
+            child.run.side_effect = lambda *args, **kwargs: self.git("switch", "-q", "candidate")
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "trusted base"):
+                verify.baseline(Path(os.environ["RATTLE_CHECKOUT"]))
 
 
 class VerificationTests(unittest.TestCase):

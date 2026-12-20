@@ -33,6 +33,19 @@ class Assignment(History):
 
 
 class JournalTests(Assignment):
+    def test_dirty_checkout_stops_claims_but_allows_withdrawal(self):
+        self.send(**self.grant)
+        (self.repo / "AGENTS.md").write_text("unreviewed policy")
+        with self.assertRaisesRegex(ValueError, "clean"):
+            self.send(**self.grant)
+        with self.assertRaisesRegex(ValueError, "clean"):
+            self.send(**self.attempt(0, "pass"))
+        self.send(kind="revoke", claim="a1", reason="withdrawn")
+        with self.assertRaisesRegex(ValueError, "clean"):
+            self.send(**{**self.grant, "id": "a2"})
+        with self.assertRaisesRegex(ValueError, "active"):
+            journal.current(self.path)
+
     def test_duplicate_claim(self):
         self.send(**self.grant)
         self.send(**self.grant)

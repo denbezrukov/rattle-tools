@@ -8,7 +8,7 @@ import stat
 import sys
 import time
 
-from scope import ancestor, git, oid, protected, require
+from scope import ancestor, git, oid, protected, require, trusted_base
 from verify import RESEARCH
 
 # Reuse the approved task graph, never a copy supplied with the change.
@@ -147,10 +147,13 @@ def record(path: Path, event: dict, repo: Path) -> None:
     require(not path.resolve().is_relative_to(repo.resolve()), "keep the journal outside the repo")
     with locked(path, True) as (state, file):
         now = int(time.time())
-        if not state.apply(event, now):
+        changed = state.apply(event, now)
+        # Always permit withdrawal and recording an adverse result.
+        if event["kind"] == "claim" or event.get("status") == "pass":
+            trusted_base(repo, state.grant["base"])
+        if not changed:
             return
         if event["kind"] == "claim":
-            require(event["base"] == git(repo, "rev-parse", "HEAD"), "stale trusted base")
             git(repo, "check-ref-format", event["ref"])
             for commit in event["merged"].values():
                 ancestor(repo, commit, event["base"])

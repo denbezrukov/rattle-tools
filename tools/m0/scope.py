@@ -53,13 +53,16 @@ def protected(path: str) -> bool:
     )
 
 
-def clean(repo: Path) -> None:
-    require(not git(repo, "status", "--porcelain", "--untracked-files=all",
+def trusted_base(repo: Path, expected: str | None = None) -> str:
+    require(not git(repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
                     "--ignore-submodules=none"), "trusted checkout must be clean")
+    head = git(repo, "rev-parse", "HEAD")
+    require(expected is None or head == oid(expected), "stale trusted base")
+    return head
 
 
 def inspect(repo: Path, base: str, head: str, allowed: set[str] | None = None) -> str:
-    require(git(repo, "rev-parse", "HEAD") == oid(base), "stale trusted base")
+    trusted_base(repo, base)
     require(git(repo, "cat-file", "-t", oid(head)) == "commit", "candidate must be a commit")
     ancestor(repo, base, head)
     # --no-renames exposes the removed path too. NUL separation preserves arbitrary filenames.

@@ -9,7 +9,7 @@ import unittest
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from scope import PAIR, PIN, clean, git, isolated, require
+from scope import PAIR, PIN, git, isolated, require, trusted_base
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = Path(__file__).resolve().parent
@@ -58,19 +58,19 @@ def run_pilot(suite: unittest.TestSuite) -> None:
 
 def baseline(upstream: Path) -> None:
     upstream = upstream.resolve(strict=True)
-    clean(ROOT)
+    base = trusted_base(ROOT)
     for path, blob in PAIR.items():
         relative = path.removeprefix("fixtures/m1/")
         source = f"rattle/tests/programs/separate/{relative}"
         entry = git(upstream, "ls-tree", PIN, "--", source)
         require(entry == f"100644 blob {blob}\t{source}", f"unexpected upstream blob for {path}")
         require(git(upstream, "cat-file", "-t", blob) == "blob", f"missing blob for {path}")
-    print(f"Trusted base {git(ROOT, 'rev-parse', 'HEAD')}, Rattle {PIN}, both blobs match", flush=True)
+    print(f"Trusted base {base}, Rattle {PIN}, both blobs match", flush=True)
     env = {**isolated(), "RATTLE_CHECKOUT": str(upstream)}
     subprocess.run([sys.executable, "-I", "-B", RESEARCH / "replay.py", upstream],
                    env=env, check=True)
     subprocess.run([sys.executable, "-I", "-B", Path(__file__)], env=env, check=True)
-    clean(ROOT)
+    trusted_base(ROOT, base)
 
 
 if __name__ == "__main__":
