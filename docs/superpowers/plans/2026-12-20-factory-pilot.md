@@ -107,10 +107,10 @@ Run all commands from the repository root. Set `RATTLE_CHECKOUT` to a local Ratt
 
 ## Qualification
 
-Use the final candidate commit for these checks. Preserve outputs and record them in a separate evidence-only change in `docs/factory/m0-results.md`. Record remaining manual and unverified controls explicitly.
+The [qualification record](../../factory/m0-results.md) identifies the tested revision `2b2446c`, results and remaining controls. Requalify after any executable or policy correction.
 
-- [ ] `python3 -I -B -m unittest discover -s tools/m0 -v` passes without skips.
-- [ ] `python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"` confirms the pinned baseline.
-- [ ] `python3 -I -B tools/m0 rehearse "$RATTLE_CHECKOUT"` proves the positive and negative controls.
-- [ ] Check the full diff, documentation links and CI definition. Obtain an independent review of behavior and implementation quality. Requalify after any executable or policy correction.
-- [ ] A maintainer separately accepts the baseline, verifies reviewer eligibility and checks live permissions before enabling any remote capability. Leave this step open until actually observed.
+- [x] `python3 -I -B -m unittest discover -s tools/m0 -v` passed all 41 guardrail tests without skips.
+- [x] `python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"` confirmed the pinned baseline and both named suites.
+- [x] `python3 -I -B tools/m0 rehearse "$RATTLE_CHECKOUT"` demonstrated all 14 positive and negative controls.
+- [x] Check the full diff, documentation links and CI definition. Obtain independent behavior and implementation feedback. Reproduce the findings, correct them and requalify locally.
+- [ ] Obtain independent review of the corrected change and evidence. A maintainer separately accepts the baseline, verifies reviewer eligibility and checks live permissions before enabling any remote capability.

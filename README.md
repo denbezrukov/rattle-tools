@@ -12,7 +12,7 @@ The same analysis should power editor navigation, linting, formatting, and CI ch
 
 ## Project plan
 
-- [Milestone 0 operator runbook](docs/factory/README.md), [implementation tasks](docs/superpowers/plans/2026-12-20-factory-pilot.md) and [100 review passes](docs/research/factory-review.md)
+- [Milestone 0 operator runbook](docs/factory/README.md), [implementation tasks](docs/superpowers/plans/2026-12-20-factory-pilot.md), [local test results](docs/factory/m0-results.md) and [100 review passes](docs/research/factory-review.md)
 - [Milestone 1 implementation tasks](docs/superpowers/plans/2026-12-20-live-contract-navigation.md) and [the two-file acceptance test](docs/plan.md#live-contract-navigation-in-milestone-1)
 - [Research findings](docs/research/README.md), [100 investigations](docs/research/iterations.md) and [navigation fixtures](docs/research/navigation.csv)
 - [Scope](docs/plan.md#decisions-and-scope) and [proposed commands](docs/plan.md#proposed-command-line)
