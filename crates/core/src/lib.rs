@@ -2,6 +2,12 @@
 
 #![forbid(unsafe_code)]
 
+mod antt_lexer;
+mod diagnostic;
+mod rattle_lexer;
 mod text;
+mod tokens;
 
+pub use diagnostic::{Diagnostic, DiagnosticCause, Severity};
 pub use text::{FileId, RangeError, Span, TargetId};
+pub use tokens::{Language, Lexed, Limits, Token, TokenCursor, TokenKind, lex};

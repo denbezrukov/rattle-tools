@@ -1,0 +1,244 @@
+use crate::{Diagnostic, DiagnosticCause as Cause, Span, antt_lexer, rattle_lexer};
+
+/// The lexical rules to use at the next token boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Language {
+    Rattle,
+    Antt,
+    /// AnTT inside a Rattle region, using the host's delimiter rules.
+    EmbeddedAntt,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Limits {
+    /// Includes whitespace and comments. The refusal tail and EOF are extra.
+    pub max_tokens: usize,
+    /// Maximum simultaneous open delimiters and nested block comments.
+    pub max_nesting: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_tokens: 1_000_000,
+            max_nesting: 256,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenKind {
+    Whitespace,
+    LineComment,
+    BlockComment,
+    Word,
+    EscapedName,
+    Number,
+    Lifetime,
+    StringLiteral,
+    Character,
+    Byte,
+    Punctuation,
+    /// A character outside the current language's lexical forms.
+    Unknown,
+    /// An unterminated token. Its diagnostic covers these bytes.
+    Damaged,
+    /// Opaque remainder after a resource refusal. Never interpret it as code.
+    Unscanned,
+    /// A synthetic zero-width marker after the last source byte.
+    Eof,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Lexed {
+    pub tokens: Vec<Token>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Scan a single language. Use [`TokenCursor`] when the grammar selects embedded regions.
+/// Inputs beyond the `u32` address space produce a resource diagnostic and no tokens.
+pub fn lex(kind: Language, text: &str, limits: Limits) -> Lexed {
+    let mut cursor = TokenCursor::new(text, limits);
+    let tokens = std::iter::from_fn(|| cursor.next_token(kind)).collect();
+    Lexed {
+        tokens,
+        diagnostics: cursor.diagnostics,
+    }
+}
+
+/// One forward scan. Switching language retains file-relative spans and the same limits.
+pub struct TokenCursor<'a> {
+    text: &'a str,
+    at: usize,
+    limits: Limits,
+    closers: Vec<char>,
+    diagnostics: Vec<Diagnostic>,
+    finished: bool,
+}
+
+impl<'a> TokenCursor<'a> {
+    pub fn new(text: &'a str, limits: Limits) -> Self {
+        let mut cursor = Self {
+            text,
+            at: 0,
+            limits,
+            closers: Vec::new(),
+            diagnostics: Vec::new(),
+            finished: false,
+        };
+        if u32::try_from(text.len()).is_err() {
+            cursor
+                .diagnostics
+                .push(Cause::SourceTooLarge.at(cursor.span(0, 0)));
+            cursor.finished = true;
+        }
+        cursor
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// Returns each source leaf, then one empty EOF marker, then `None`.
+    pub fn next_token(&mut self, language: Language) -> Option<Token> {
+        if self.finished {
+            return None;
+        }
+        let rest = &self.text[self.at..];
+        if rest.is_empty() {
+            self.finished = true;
+            return Some(Token {
+                kind: TokenKind::Eof,
+                span: self.span(self.at, self.at),
+            });
+        }
+        if self.limits.max_tokens == 0 {
+            return Some(self.refuse(Cause::TokenLimit, self.at));
+        }
+        self.limits.max_tokens -= 1;
+
+        let available = self.limits.max_nesting - self.closers.len();
+        let scanned = match language {
+            Language::Rattle => rattle_lexer::scan(rest, available),
+            Language::Antt | Language::EmbeddedAntt => {
+                let previous = self.text[..self.at].chars().next_back();
+                antt_lexer::scan(rest, previous, language, available)
+            }
+        };
+        let (kind, len) = match scanned {
+            Scan::Leaf(kind, len) => (kind, len),
+            Scan::Damage(cause, len) => {
+                self.diagnostics
+                    .push(cause.at(self.span(self.at, self.at + len)));
+                (TokenKind::Damaged, len)
+            }
+            Scan::TooDeep(offset) => {
+                return Some(self.refuse(Cause::NestingLimit, self.at + offset));
+            }
+        };
+        if kind == TokenKind::Punctuation {
+            let close = match &rest[..len] {
+                "(" => Some(')'),
+                "[" => Some(']'),
+                "{" => Some('}'),
+                "⦃" => Some('⦄'),
+                _ => None,
+            };
+            if let Some(close) = close {
+                if available == 0 {
+                    return Some(self.refuse(Cause::NestingLimit, self.at));
+                }
+                self.closers.push(close);
+            } else if self.closers.last().is_some_and(|&c| rest.starts_with(c)) {
+                self.closers.pop();
+            }
+        }
+        debug_assert!(len > 0);
+        let span = self.span(self.at, self.at + len);
+        self.at += len;
+        Some(Token { kind, span })
+    }
+
+    fn span(&self, start: usize, end: usize) -> Span {
+        Span::checked(self.text, start, end)
+            .expect("scanner must advance by complete UTF-8 characters")
+    }
+
+    fn refuse(&mut self, cause: Cause, at: usize) -> Token {
+        self.diagnostics.push(cause.at(self.span(at, at)));
+        let span = self.span(self.at, self.text.len());
+        self.at = self.text.len();
+        Token {
+            kind: TokenKind::Unscanned,
+            span,
+        }
+    }
+}
+
+/// All lengths and offsets here are relative to the remaining text.
+pub(crate) enum Scan {
+    Leaf(TokenKind, usize),
+    Damage(Cause, usize),
+    TooDeep(usize),
+}
+
+pub(crate) fn line_comment(text: &str) -> Scan {
+    Scan::Leaf(
+        TokenKind::LineComment,
+        text.find('\n').unwrap_or(text.len()),
+    )
+}
+
+/// Both languages use two-byte ASCII markers. A marker consumes both bytes,
+/// so the last byte of an opening marker cannot help close that comment.
+pub(crate) fn block_comment(text: &str, open: &[u8; 2], close: &[u8; 2], limit: usize) -> Scan {
+    let mut depth = 0;
+    let mut i = 0;
+    let bytes = text.as_bytes();
+    while i + 1 < bytes.len() {
+        let pair = &bytes[i..i + 2];
+        if pair == open {
+            if depth == limit {
+                return Scan::TooDeep(i);
+            }
+            depth += 1;
+            i += 2;
+        } else if pair == close {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return Scan::Leaf(TokenKind::BlockComment, i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Scan::Damage(Cause::UnterminatedComment, text.len())
+}
+
+/// `content` follows the prefix and opening quote. Escape validity belongs to a later pass.
+pub(crate) fn quoted(text: &str, content: usize, kind: TokenKind, single_line: bool) -> Scan {
+    let (closing, cause) = match kind {
+        TokenKind::EscapedName => ('»', Cause::UnterminatedName),
+        TokenKind::StringLiteral => ('"', Cause::UnterminatedString),
+        TokenKind::Character | TokenKind::Byte => ('\'', Cause::UnterminatedCharacter),
+        _ => unreachable!("only quoted tokens use this scanner"),
+    };
+    let mut escaped = false;
+    for (offset, ch) in text[content..].char_indices() {
+        if single_line && ch == '\n' {
+            return Scan::Damage(cause, content + offset);
+        }
+        if ch == closing && !escaped {
+            return Scan::Leaf(kind, content + offset + ch.len_utf8());
+        }
+        escaped = !escaped && ch == '\\' && kind != TokenKind::EscapedName;
+    }
+    Scan::Damage(cause, text.len())
+}
