@@ -6,6 +6,7 @@ import sys
 
 import handoff
 import journal
+import rehearse
 import scope
 import verify
 
@@ -23,6 +24,8 @@ def main():
     review = commands.add_parser("handoff", help="check the coordinator's evidence from stdin")
     review.add_argument("journal", type=Path)
     review.add_argument("ref")
+    trial = commands.add_parser("rehearse", help="run the local failure scenarios")
+    trial.add_argument("upstream", type=Path)
     args = parser.parse_args()
     if args.command == "scope":
         print(scope.inspect(Path.cwd(), args.base, args.head))
@@ -38,6 +41,8 @@ def main():
     elif args.command == "handoff":
         handoff.check(Path.cwd(), args.journal, args.ref, journal.decode(sys.stdin.read()))
         print("Local records agree. A human must confirm live settings and perform the merge.")
+    elif args.command == "rehearse":
+        rehearse.run(args.upstream)
 
 
 if __name__ == "__main__":
