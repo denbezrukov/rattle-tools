@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import scope
+import verify
 
 
 def main():
@@ -13,9 +14,13 @@ def main():
     diff = commands.add_parser("scope", help="classify a committed change")
     diff.add_argument("base")
     diff.add_argument("head")
+    checks = commands.add_parser("verify", help="run the trusted baseline")
+    checks.add_argument("upstream", type=Path)
     args = parser.parse_args()
     if args.command == "scope":
         print(scope.inspect(Path.cwd(), args.base, args.head))
+    elif args.command == "verify":
+        verify.baseline(args.upstream)
 
 
 if __name__ == "__main__":
