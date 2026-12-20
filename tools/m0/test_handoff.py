@@ -31,16 +31,23 @@ class HandoffTests(History):
         journal.record(self.path, self.grant, self.repo)
         self.submit(self.head)
 
-    def submit(self, head):
+    def reassign(self, **changes):
+        journal.record(self.path, {"kind": "revoke", "claim": self.grant["id"],
+                                   "reason": "reassign"}, self.repo)
+        self.grant = {**self.grant, "id": "second", **changes}
+        journal.record(self.path, self.grant, self.repo)
+
+    def submit(self, head, *, attempt="trial-run"):
+        claim, base = self.grant["id"], self.grant["base"]
         journal.record(self.path, {
-            "kind": "attempt", "claim": "trial", "status": "pass", "head": head,
-            "spent_cents": 1, "evidence": "trial-run",
+            "kind": "attempt", "claim": claim, "status": "pass", "head": head,
+            "spent_cents": 1, "evidence": attempt,
         }, self.repo)
         self.evidence = {
             "repository": "denbezrukov/rattle-tools", "target": "main", "ref": self.ref,
-            "author": "publisher", "claim": "trial", "base": self.base, "head": head,
-            "integrated": head, "policy": self.base, "fixtures": self.base, "upstream": PIN,
-            "environment": "Python 3", "attempt": "trial-run",
+            "author": "publisher", "claim": claim, "base": base, "head": head,
+            "integrated": head, "policy": base, "fixtures": base, "upstream": PIN,
+            "environment": "Python 3", "attempt": attempt,
             "checks": [
                 {"head": head, "name": name, "source": "operator", "status": "pass",
                  "count": 1, "observed": value, "command": "run check", "evidence": "log"}
@@ -100,6 +107,20 @@ class HandoffTests(History):
                            ("head", self.base), ("reviewer", "Worker"), ("reviewer", "publisher")]:
             with self.subTest(field=key), self.assertRaisesRegex(ValueError, "review"):
                 self.check(review={**self.evidence["review"], key: value})
+
+    def test_mentions_cannot_disguise_a_contributor(self):
+        with self.assertRaisesRegex(ValueError, "approval"):
+            self.check(author="@DenBezrukov")
+        for reviewer in ("@Worker", "@PUBLISHER"):
+            with self.subTest(reviewer=reviewer), self.assertRaisesRegex(ValueError, "review"):
+                self.check(review={**self.evidence["review"], "reviewer": reviewer})
+
+    def test_previous_implementer_cannot_review_after_reassignment(self):
+        self.reassign(owner="replacement")
+        self.submit(self.head, attempt="new-run")
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.check(review={**self.evidence["review"], "reviewer": "worker"})
+        self.check()
 
     def test_revoke_after_review(self):
         self.check()

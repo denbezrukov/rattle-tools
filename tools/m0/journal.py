@@ -32,12 +32,19 @@ def text(value):
     return isinstance(value, str) and value.isprintable() and value.strip() == value and bool(value)
 
 
+def identity(value):
+    """Compare account IDs consistently, including a GitHub-style mention."""
+    require(text(value) and re.fullmatch(r"@?[A-Za-z0-9][A-Za-z0-9_.-]*(?:\[bot\])?", value),
+            "expected one account ID")
+    return value.removeprefix("@").casefold()
+
+
 def validate_grant(grant):
     fields = {"kind", "id", "task", "owner", "base", "ref", "merged", "paths", "approval",
               "verifier", "checks", "expires", "limit_cents"}
     require(set(grant) == fields, "missing or unknown grant fields")
     require(all(text(grant[k]) for k in ("id", "owner", "approval", "verifier")), "invalid grant")
-    require(grant["owner"].casefold() != grant["verifier"].casefold(), "worker cannot verify")
+    require(identity(grant["owner"]) != identity(grant["verifier"]), "worker cannot verify")
     oid(grant["base"])
     require(text(grant["ref"]) and grant["ref"].startswith(("refs/m0/", "refs/heads/"))
             and grant["ref"] != "refs/heads/main", "use a dedicated candidate ref")
@@ -59,9 +66,10 @@ def validate_grant(grant):
             "expected task checks in addition to the reserved M0 gate")
 
 
-def check_policy(repo, grant):
+def check_policy(repo, grant, contributors):
     """Apply today's plan only to work that can advance, never to past events."""
     trusted_base(repo, grant["base"])
+    require(identity(grant["verifier"]) not in contributors, "past worker cannot verify this task")
     deps = {f"{i:02}": {f"{j:02}" for j in dep} for i, dep in read_plan().items()}
     require(grant["task"] in deps, "unknown task")
     require(grant["merged"].keys() == deps[grant["task"]], "missing or extra prerequisite")
@@ -74,8 +82,13 @@ def check_policy(repo, grant):
 class State:
     def __init__(self):
         self.grant = self.latest = None
-        self.claims = set()
+        self.claims = {}
         self.attempts = {}
+
+    def contributors(self):
+        # A replacement grant cannot turn a previous implementer into an independent reviewer.
+        attempts = self.attempts[self.grant["task"]]
+        return {self.claims[self.grant["id"]]} | {self.claims[a["claim"]] for a in attempts}
 
     def check_limits(self, now):
         require(self.grant, "no active claim")
@@ -85,7 +98,8 @@ class State:
         require(repairs < 3, "three unsuccessful repairs — escalate")
         require(now < self.grant["expires"], "claim expired")
         require(spent < self.grant["limit_cents"], "spending budget exhausted")
-        return {"grant": self.grant, "latest": self.latest, "repairs": repairs, "spent_cents": spent}
+        return {"grant": self.grant, "latest": self.latest, "repairs": repairs,
+                "spent_cents": spent, "contributors": self.contributors()}
 
     def apply(self, event, now):
         kind = event.get("kind")
@@ -97,7 +111,7 @@ class State:
             require(not self.grant, "an assignment is already active")
             require(event["id"] not in self.claims, "claim ID already used")
             self.grant, self.latest = event, None
-            self.claims.add(event["id"])
+            self.claims[event["id"]] = identity(event["owner"])
             self.attempts.setdefault(event["task"], [])
             self.check_limits(now)
             return True
@@ -164,7 +178,7 @@ def record(path: Path, event: dict, repo: Path) -> None:
         changed = state.apply(event, now)
         # Always permit withdrawal and recording an adverse result.
         if event["kind"] == "claim" or event.get("status") == "pass":
-            check_policy(repo, state.grant)
+            check_policy(repo, state.grant, state.contributors())
         if not changed:
             return
         if event["kind"] == "attempt":

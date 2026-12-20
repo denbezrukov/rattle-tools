@@ -190,6 +190,18 @@ class JournalTests(Assignment):
         with self.assertRaisesRegex(ValueError, "budget"):
             journal.current(self.path)
 
+    def test_worker_cannot_become_own_verifier(self):
+        with self.assertRaisesRegex(ValueError, "verify"):
+            self.send(**{**self.grant, "verifier": "@Worker"})
+        self.send(**self.grant)
+        self.send(**self.attempt(0))
+        self.send(kind="revoke", claim="a1", reason="reassign")
+        with self.assertRaisesRegex(ValueError, "verify"):
+            self.send(**{**self.grant, "id": "a2", "owner": "new", "verifier": "Worker"})
+        # A previous assignment on a different task does not disqualify a verifier.
+        self.send(**{**self.grant, "id": "a3", "owner": "new", "verifier": "Worker",
+                     "task": "02", "merged": {"01": self.base}})
+
     def test_main_cannot_be_a_task_ref(self):
         with self.assertRaisesRegex(ValueError, "ref"):
             self.send(**{**self.grant, "ref": "refs/heads/main"})

@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 
 import journal
-from journal import text
+from journal import identity, text
 from scope import PAIR, PIN, git, inspect, require, trusted_base
 
 REPOSITORY = "denbezrukov/rattle-tools"
@@ -27,15 +27,15 @@ def observations(grant, head, rows):
     require(not expected, f"missing checks {sorted(expected)}")
 
 
-def decisions(grant, head, evidence):
+def decisions(owners, head, evidence):
     author = evidence.get("author")
     require(text(author), "missing PR author")
-    contributors = {grant["owner"].casefold(), author.casefold()}
+    contributors = owners | {identity(author)}
     review = evidence.get("review")
     require(isinstance(review, dict) and set(review) == {
         "head", "reviewer", "behavior", "quality", "blockers", "evidence"
     } and review["head"] == head and text(review["reviewer"])
-            and review["reviewer"].casefold() not in contributors
+            and identity(review["reviewer"]) not in contributors
             and review["behavior"] == review["quality"] == "pass"
             and review["blockers"] == [] and text(review["evidence"]),
             "independent review incomplete or stale")
@@ -64,7 +64,7 @@ def check(repo: Path, journal_path: Path, ref: str, evidence: dict) -> None:
     require(attempt and attempt["status"] == "pass", "no passing attempt")
     require(ref == grant["ref"], "candidate ref differs from the grant")
     check_target(repo, grant["base"])
-    journal.check_policy(repo, grant)
+    journal.check_policy(repo, grant, state["contributors"])
     head = git(repo, "show-ref", "--hash", "--verify", ref)
     base = grant["base"]
     require(attempt["head"] == head, "candidate head changed")
@@ -81,7 +81,7 @@ def check(repo: Path, journal_path: Path, ref: str, evidence: dict) -> None:
         require(git(repo, "ls-tree", head, "--", path) == f"100644 blob {blob}\t{path}",
                 "missing or changed pilot fixture")
     observations(grant, head, evidence["checks"])
-    decisions(grant, head, evidence)
+    decisions(state["contributors"], head, evidence)
     check_target(repo, base)
     require(journal.current(journal_path) == state
             and git(repo, "show-ref", "--hash", "--verify", ref) == head,
