@@ -46,7 +46,7 @@ The [source comparison and replay](research/README.md) set the order of work. Ea
 
 ## Engineering guardrails in milestone 0
 
-Rehearse the [proposed factory workflow](superpowers/specs/2026-12-20-factory-design.md) before the first product PR. Start with one implementer, independent review and explicit human approval for each merge. Pin the task, acceptance criteria and verifier before the change. Demonstrate that correct fixtures pass, deliberate defects fail and a stopped worker cannot advance its work. Keep publication manual while permissions remain unverified.
+Run the [M0 rehearsal](factory/README.md) before the first product PR. The [implementation tasks](superpowers/plans/2026-12-20-factory-pilot.md) follow the [factory design](superpowers/specs/2026-12-20-factory-design.md). Start with one implementer, independent review and explicit human approval for each merge. Pin the task, acceptance criteria and verifier before the change. Demonstrate that correct fixtures pass, deliberate defects fail and a stopped worker cannot advance its work. Keep publication manual while permissions remain unverified.
 
 Use the [100 review passes](research/factory-review.md) as a record of what to challenge. Measure review effort and waiting time during real product work. Reassess once tasks 01–03 have merged and again at 08, 12 and 15. Add parallel workers only after measuring a bottleneck they can relieve. The workflow proposal and its tests do not establish that repository protections are enabled.
 

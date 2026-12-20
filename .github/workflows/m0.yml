@@ -1,0 +1,105 @@
+name: M0 guardrails
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+# Anonymous reads of two public repositories. Never check out the candidate.
+permissions: {}
+env:
+  BASE: ${{ github.event.pull_request.base.sha }}
+  CANDIDATE: ${{ github.event.pull_request.head.sha }}
+  BOOTSTRAP: a213ae4573390d9650ac23770354e5a6c2b28471
+  ORIGIN: https://github.com/denbezrukov/rattle-tools.git
+  GIT_TERMINAL_PROMPT: "0"
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checked: ${{ steps.inspect.outputs.checked }}
+    steps:
+      - name: Compare committed objects against the trusted base
+        id: inspect
+        shell: bash
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --no-recurse-submodules "$ORIGIN" "$BASE" "refs/pull/$NUMBER/head:refs/m0/candidate"
+          test "$(git rev-parse refs/m0/candidate)" = "$CANDIDATE"
+          git checkout --quiet --detach "$BASE"
+          if [[ "$BASE" == "$BOOTSTRAP" ]]; then
+            # This exact pre-pilot revision has no tools/m0. Restrict its first change to policy.
+            git merge-base --is-ancestor "$BASE" "$CANDIDATE"
+            git diff --quiet --no-renames "$BASE" "$CANDIDATE" -- . \
+              ':(exclude)AGENTS.md' ':(exclude)README.md' ':(exclude).github/**' \
+              ':(exclude)tools/m0/**' ':(exclude)docs/factory/**' ':(exclude)docs/plan.md' \
+              ':(exclude)docs/superpowers/plans/2026-12-20-factory-pilot.md'
+            echo "Bootstrap scope only. Review the verifier and workflow separately."
+          else
+            python3 -I -B tools/m0 scope "$BASE" "$CANDIDATE"
+          fi
+          echo "checked=$BASE/$CANDIDATE" >> "$GITHUB_OUTPUT"
+
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      checked: ${{ steps.verify.outputs.checked }}
+    steps:
+      - name: Verify the approved examples and negative controls
+        id: verify
+        shell: bash
+        env:
+          PIN: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          RATTLE_CHECKOUT: ${{ runner.temp }}/rattle.git
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --no-recurse-submodules --depth 1 "$ORIGIN" "$BASE"
+          git checkout --quiet --detach "$BASE"
+          git init -q --bare "$RATTLE_CHECKOUT"
+          git -C "$RATTLE_CHECKOUT" fetch -q --no-tags --no-recurse-submodules --depth 1 \
+            https://github.com/anthropics/rattle.git "$PIN"
+          if [[ "$BASE" == "$BOOTSTRAP" ]]; then
+            python3 -I -B docs/research/replay.py "$RATTLE_CHECKOUT"
+            python3 -I -B - <<'PY'
+          import unittest
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover("docs/research"))
+          if not result.wasSuccessful() or result.skipped or result.testsRun != 12:
+              raise SystemExit("incomplete bootstrap checks")
+          PY
+          else
+            python3 -I -B tools/m0 verify "$RATTLE_CHECKOUT"
+            python3 -I -B -m unittest discover -s tools/m0 -v
+          fi
+          echo "checked=$BASE/$CANDIDATE" >> "$GITHUB_OUTPUT"
+
+  gate:
+    name: ${{ github.event.pull_request.base.sha == 'a213ae4573390d9650ac23770354e5a6c2b28471' && 'M0 bootstrap (manual review)' || 'M0 gate' }}
+    if: ${{ always() }}
+    needs: [scope, baseline]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require positive evidence for the current pair
+        shell: bash
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          python3 -I -B - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["JOBS"])
+          key = os.environ["BASE"] + "/" + os.environ["CANDIDATE"]
+          if set(jobs) != {"scope", "baseline"} or any(
+              job.get("result") != "success" or job.get("outputs", {}).get("checked") != key
+              for job in jobs.values()
+          ):
+              raise SystemExit("incomplete or unsuccessful M0 checks")
+          print("Both checks passed for", key)
+          PY
