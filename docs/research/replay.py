@@ -3,7 +3,6 @@
 Run with Python 3.10+ and a local anthropics/rattle checkout containing PIN.
 Only Git reads are used. No shell, build files or upstream scripts are executed.
 """
-from collections import Counter
 import csv
 from itertools import product
 from pathlib import Path
@@ -70,23 +69,74 @@ def inventory(root):
     return files, read(DEMO + "edits.sh")
 
 
+# Hand-reviewed locations at PIN, independent of the CSV's absolute offsets.
+# Keys use one-based lines and zero-based UTF-8 byte columns.
+LARGER_ROLES = {
+    ("a/specs/Lib.antt", 8, 11): "Primary declaration",
+    ("a/specs/Lib.antt", 9, 0): "Defining equation",
+    ("a/src/lib.rt", 16, 31): "Use",
+    ("a/src/lib.rt", 26, 31): "Use",
+    ("b/proofs/Lib.antt", 9, 24): "Import",
+    ("b/proofs/Lib.antt", 51, 73): "Use",
+    ("b/specs/Lib.antt", 4, 28): "Re-export",
+    ("b/src/lib.rt", 32, 35): "Use",
+    ("c/specs/Lib.antt", 5, 24): "Import",
+    ("c/specs/Lib.antt", 13, 33): "Use",
+}
+
+
+def reviewed_pairs():
+    """Fixture expectations only. The product resolver must derive its own answers."""
+    a = "programs/separate/a/src/lib.rt"
+    proofs = "programs/separate/a/proofs/Lib.antt"
+    imports = "prover/imports/src/lib.rt"
+    limit = ("prover/imports/specs/Sizes.antt", 7, 11, "limit")
+    primary, = [site for site, role in LARGER_ROLES.items() if role == "Primary declaration"]
+    pairs = {
+        ("definition", (a, 20, 4, "max")): (a, 25, 7, "max"),
+        ("definition", (a, 26, 38, "x")): (a, 25, 11, "x"),
+        ("definition", (imports, 58, 19, "bound")): limit,
+        ("definition", (imports, 65, 29, "limit")): limit,
+        ("definition", (imports, 72, 29, "limit")): (imports, 71, 12, "limit"),
+        ("related_proof", (a, 25, 7, "max")): (proofs, 21, 4, "max"),
+        ("related_proof", (a, 44, 11, "new")): (proofs, 24, 4, "impl-Tally-new"),
+    }
+    for (path, line, column), role in LARGER_ROLES.items():
+        if role == "Use":
+            source = ("programs/separate/" + path, line, column, "larger")
+            pairs["definition", source] = ("programs/separate/" + primary[0], *primary[1:], "larger")
+    return pairs
+
+
 def navigation(files):
     with (HERE / "navigation.csv").open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
-    counts = Counter(row["relation"] for row in rows)
-    require(counts == {"definition": 10, "related_proof": 2}, "Unexpected relation counts")
-    unique = set()
-    for row in rows:
-        key = (row["relation"], row["source"], int(row["source_start"]))
-        require(key not in unique, f"Repeated navigation example {key}")
-        unique.add(key)
+        reader = csv.DictReader(handle)
+        columns = [
+            "relation", "source", "source_start", "source_end", "source_token",
+            "target", "target_start", "target_end", "target_token",
+        ]
+        require(sorted(reader.fieldnames or []) == sorted(columns), "Unexpected navigation CSV header")
+        rows = list(reader)
+    expected = reviewed_pairs()
+    for number, row in enumerate(rows, 2):
+        require(None not in row and all(row.values()), f"Malformed navigation CSV row {number}")
+        endpoints = []
         for side in ("source", "target"):
-            source = files[TESTS + row[side]]
+            path, token = row[side], row[side + "_token"]
+            require(TESTS + path in files, f"Unknown {side} file on row {number}")
+            data = files[TESTS + path]
             start, end = int(row[side + "_start"]), int(row[side + "_end"])
-            token = row[side + "_token"].encode()
-            require(0 <= start < end <= len(source) and source[start:end] == token,
-                    f"Wrong {side} span for {key}")
-    print("All 24 endpoints in the 12 proposed navigation examples match their source tokens")
+            require(0 <= start < end <= len(data) and data[start:end] == token.encode(),
+                    f"Wrong {side} span on row {number}")
+            line = data.count(b"\n", 0, start) + 1
+            column = start - data.rfind(b"\n", 0, start) - 1
+            endpoints.append((path, line, column, token))
+        source, target = endpoints
+        key = row["relation"], source
+        require(expected.pop(key, None) == target,
+                f"Unexpected navigation on row {number}: {key} -> {target}")
+    require(not expected, f"Missing navigation examples: {list(expected)}")
+    print("All 24 endpoints and 12 reviewed navigation relationships match the pinned fixtures")
 
 
 def edits(raw):
@@ -126,12 +176,14 @@ def sites(files):
 def replay(files, edit_list, plan):
     files = {p[len(DEMO):]: data for p, data in files.items() if p.startswith(DEMO)}
     baseline = list(sites(files))
-    table = re.findall(r"^\| \[`([^`]+)`\]\([^)]+\) \| (\d+) \| (\d+) \| (\d+) \|",
+    table = re.findall(r"^\| \[`([^`]+)`\]\([^)]+\) \| (\d+) \| (\d+) \| (\d+) \| ([^|]+) \|$",
                        plan.read_text(encoding="utf-8"), re.M)
-    expected = [(p, int(line), int(col), int(u)) for p, line, col, u in table]
+    expected = [(p, int(line), int(col), int(u)) for p, line, col, u, _ in table]
     require(len(expected) == 10 and expected == [(p, l, c, u) for p, _, l, c, u in baseline],
             "Source sites and plan disagree")
-    print("Baseline matches the ten positions in the plan")
+    roles = {(p, int(line), int(col)): role for p, line, col, _, role in table}
+    require(roles == LARGER_ROLES, "Source roles and plan disagree")
+    print("Baseline matches the ten positions and roles in the plan")
     comparisons = moved = wire = byte_only = 0
     for title, path, replacements in edits(edit_list):
         # Like study.sh, start from the original for each edit and replace
