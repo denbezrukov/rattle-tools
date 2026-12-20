@@ -1,0 +1,154 @@
+"""A single coordinator's event log. The worker must not be able to write it."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+from scope import ancestor, git, oid, protected, require
+from verify import RESEARCH
+
+# Reuse the approved task graph, never a copy supplied with the change.
+sys.path.insert(0, str(RESEARCH))
+from staffing import read_plan
+
+
+def decode(raw: str) -> dict:
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "duplicate JSON key")
+        return obj
+
+    value = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(value, dict), "expected a JSON object")
+    return value
+
+
+def text(value):
+    return isinstance(value, str) and value.isprintable() and value.strip() == value and bool(value)
+
+
+def validate_grant(grant):
+    fields = {"kind", "id", "task", "owner", "base", "merged", "paths", "approval",
+              "verifier", "checks", "expires", "limit_cents"}
+    require(set(grant) == fields, "missing or unknown grant fields")
+    require(all(text(grant[k]) for k in ("id", "owner", "approval", "verifier")), "invalid grant")
+    require(grant["owner"].casefold() != grant["verifier"].casefold(), "worker cannot verify")
+    oid(grant["base"])
+    deps = {f"{i:02}": {f"{j:02}" for j in dep} for i, dep in read_plan().items()}
+    task, merged = grant["task"], grant["merged"]
+    require(text(task) and task in deps, "unknown task")
+    require(isinstance(merged, dict) and merged.keys() == deps[task], "missing or extra prerequisite")
+    for sha in merged.values():
+        oid(sha)
+    for key in ("expires", "limit_cents"):
+        require(type(grant[key]) is int and grant[key] > 0, f"invalid {key}")
+    paths, checks = grant["paths"], grant["checks"]
+    require(isinstance(paths, list) and paths and all(
+        text(p) and not protected(p) and not {"", ".", ".."}.intersection(p.split("/"))
+        for p in paths), "expected exact, relative product paths")
+    require(isinstance(checks, dict) and checks and all(text(k) and text(v)
+            for k, v in checks.items()), "expected named checks with expected results")
+
+
+class State:
+    def __init__(self):
+        self.grant = self.latest = None
+        self.claims = set()
+        self.attempts = {}
+
+    def check_limits(self, now):
+        require(self.grant, "no active claim")
+        attempts = self.attempts[self.grant["task"]]
+        spent = attempts[-1]["spent_cents"] if attempts else 0
+        repairs = max(0, sum(a["status"] == "fail" for a in attempts) - 1)
+        require(repairs < 3, "three unsuccessful repairs — escalate")
+        require(now < self.grant["expires"], "claim expired")
+        require(spent < self.grant["limit_cents"], "spending budget exhausted")
+        return {"grant": self.grant, "latest": self.latest, "repairs": repairs, "spent_cents": spent}
+
+    def apply(self, event, now):
+        kind = event.get("kind")
+        if kind == "claim":
+            validate_grant(event)
+            if self.grant == event:
+                self.check_limits(now)
+                return False
+            require(not self.grant, "an assignment is already active")
+            require(event["id"] not in self.claims, "claim ID already used")
+            self.grant, self.latest = event, None
+            self.claims.add(event["id"])
+            self.attempts.setdefault(event["task"], [])
+            self.check_limits(now)
+            return True
+
+        require(self.grant and event.get("claim") == self.grant["id"], "wrong or inactive claim")
+        if kind == "revoke":
+            require(set(event) == {"kind", "claim", "reason"} and text(event["reason"]),
+                    "withdrawal needs a reason")
+            self.grant = self.latest = None
+            return True
+
+        require(kind == "attempt" and set(event) == {
+            "kind", "claim", "head", "status", "spent_cents", "evidence"
+        }, "invalid attempt fields")
+        oid(event["head"])
+        require(event["status"] in ("pass", "fail", "blocked") and text(event["evidence"]),
+                "invalid attempt result")
+        attempts = self.attempts[self.grant["task"]]
+        require(type(event["spent_cents"]) is int, "invalid spending")
+        if event in attempts:
+            return False
+        limits = self.check_limits(now)
+        require(event["spent_cents"] >= limits["spent_cents"], "spending cannot decrease")
+        require(not any(a["head"] == event["head"] and a["status"] != "blocked"
+                        for a in attempts), "revision already evaluated")
+        attempts.append(event)
+        self.latest = event
+        return True
+
+
+@contextmanager
+def locked(path, write):
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT if write else os.O_RDONLY
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a+" if write else "r", encoding="utf-8") as file:
+        meta = os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1
+                and meta.st_uid == os.getuid() and meta.st_mode & 0o077 == 0,
+                "use a private coordinator-owned journal")
+        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        file.seek(0)
+        state = State()
+        for line in file:
+            require(line.endswith("\n"), "incomplete event")
+            item = decode(line)
+            require(set(item) == {"at", "event"} and type(item["at"]) is int
+                    and isinstance(item["event"], dict), "invalid journal entry")
+            require(state.apply(item["event"], item["at"]), "duplicate stored event")
+        yield state, file
+
+
+def record(path: Path, event: dict, repo: Path) -> None:
+    require(not path.resolve().is_relative_to(repo.resolve()), "keep the journal outside the repo")
+    with locked(path, True) as (state, file):
+        now = int(time.time())
+        if not state.apply(event, now):
+            return
+        if event["kind"] == "claim":
+            require(event["base"] == git(repo, "rev-parse", "HEAD"), "stale trusted base")
+            for commit in event["merged"].values():
+                ancestor(repo, commit, event["base"])
+        elif event["kind"] == "attempt":
+            ancestor(repo, state.grant["base"], event["head"])
+        file.write(json.dumps({"at": now, "event": event}, allow_nan=False) + "\n")
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def current(path: Path) -> dict:
+    with locked(path, False) as (state, _):
+        return state.check_limits(int(time.time()))

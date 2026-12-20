@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import journal
 import scope
 import verify
 
@@ -16,11 +17,20 @@ def main():
     diff.add_argument("head")
     checks = commands.add_parser("verify", help="run the trusted baseline")
     checks.add_argument("upstream", type=Path)
+    record = commands.add_parser("record", help="append one coordinator event from stdin")
+    record.add_argument("journal", type=Path)
     args = parser.parse_args()
     if args.command == "scope":
         print(scope.inspect(Path.cwd(), args.base, args.head))
     elif args.command == "verify":
         verify.baseline(args.upstream)
+    elif args.command == "record":
+        event = journal.decode(sys.stdin.read())
+        journal.record(args.journal, event, Path.cwd())
+        print("Recorded or already present")
+        if event["kind"] == "attempt":
+            state = journal.current(args.journal)
+            print(f"Failed repairs {state['repairs']}/3, spent {state['spent_cents']} cents")
 
 
 if __name__ == "__main__":
