@@ -180,6 +180,33 @@ fn antt_words_and_bytes() {
 }
 
 #[test]
+fn antt_numerals_and_digit_names() {
+    for language in [Antt, EmbeddedAntt] {
+        for text in ["31", "1_000", "0x1f", "0xA_F", "0o37", "0b1_1111"] {
+            assert_eq!(pieces(language, text), [(Number, text)]);
+        }
+        for text in ["3kg", "0≤n", "0b1→x", "_1"] {
+            assert_eq!(pieces(language, text), [(Word, text)]);
+        }
+        assert_eq!(pieces(language, "«31»"), [(EscapedName, "«31»")]);
+    }
+}
+
+#[test]
+fn antt_comment_separators() {
+    for language in [Antt, EmbeddedAntt] {
+        for prefix in ["\t", "\r", "x", " \t"] {
+            let text = format!("{prefix}-- }}");
+            assert!(pieces(language, &text).contains(&(Punctuation, "}")));
+        }
+        for prefix in ["", " ", "\r\n", "."] {
+            let text = format!("{prefix}-- }}");
+            assert!(pieces(language, &text).contains(&(LineComment, "-- }")));
+        }
+    }
+}
+
+#[test]
 fn embedded_word_boundaries() {
     // The host treats a tab as part of a word when looking for a closing brace.
     // A following dash pair or byte prefix cannot hide the closing brace.
@@ -196,6 +223,43 @@ fn embedded_word_boundaries() {
             "{text:?}"
         );
     }
+}
+
+#[test]
+fn embedded_name_closers() {
+    // Removing « must not let a stray » hide the end of the host clause.
+    for (text, expected) in [
+        ("fn f() ensures {»-- } {}", 21),
+        ("fn f() ensures {»b'}' } {}", 20),
+        ("fn f() ensures {\n«in»-- }\n} {}", 28),
+        ("fn f() ensures {«in»b'}' } {}", 27),
+        ("fn f() ensures {«in»»-- } {}", 27),
+        ("fn f() ensures {«in»»b'}' } {}", 26),
+    ] {
+        let mut cursor = TokenCursor::new(text, Limits::default());
+        let mut mode = Rattle;
+        let mut close = None;
+        while let Some(token) = cursor.next_token(mode) {
+            if token.kind == Punctuation {
+                match slice(text, token.span) {
+                    "{" => mode = EmbeddedAntt,
+                    "}" => {
+                        close = Some(token.span.start());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(close, Some(expected), "{text:?}");
+        assert!(cursor.diagnostics().is_empty());
+    }
+
+    // The standalone rule checks the preceding character alone.
+    assert_eq!(
+        pieces(Antt, "»-- }"),
+        [(Punctuation, "»"), (LineComment, "-- }")]
+    );
 }
 
 #[test]

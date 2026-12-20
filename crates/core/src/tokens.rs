@@ -76,6 +76,7 @@ pub fn lex(kind: Language, text: &str, limits: Limits) -> Lexed {
 pub struct TokenCursor<'a> {
     text: &'a str,
     at: usize,
+    previous: Option<TokenKind>,
     limits: Limits,
     closers: Vec<char>,
     diagnostics: Vec<Diagnostic>,
@@ -87,6 +88,7 @@ impl<'a> TokenCursor<'a> {
         let mut cursor = Self {
             text,
             at: 0,
+            previous: None,
             limits,
             closers: Vec::new(),
             diagnostics: Vec::new(),
@@ -127,7 +129,7 @@ impl<'a> TokenCursor<'a> {
         let scanned = match language {
             Language::Rattle => rattle_lexer::scan(rest, available),
             Language::Antt | Language::EmbeddedAntt => {
-                let previous = self.text[..self.at].chars().next_back();
+                let previous = self.text[..self.at].chars().next_back().zip(self.previous);
                 antt_lexer::scan(rest, previous, language, available)
             }
         };
@@ -161,6 +163,7 @@ impl<'a> TokenCursor<'a> {
         }
         debug_assert!(len > 0);
         let span = self.span(self.at, self.at + len);
+        self.previous = Some(kind);
         self.at += len;
         Some(Token { kind, span })
     }
