@@ -456,3 +456,48 @@ fn macro_types_do_not_consume_signatures() {
     assert_eq!(file.diagnostics()[0].code, "syntax.expectedBody");
     assert!(file.items()[1].damaged);
 }
+
+#[test]
+fn final_ghost_field_has_an_optional_comma() {
+    for comma in ["", ","] {
+        let fields = format!("pin a: A, pub ghost b: {{ x }}{comma}");
+        for text in [
+            format!("struct B {{ {fields} }}"),
+            format!("enum E {{ A, B {{ {fields} }} }}"),
+            format!("struct A(pub (u8, u8)); struct B {{ {fields} }} struct C<T>(T) where T: D;"),
+        ] {
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1);
+            assert_eq!(part(&text, file.regions()[0].owner), "b");
+        }
+    }
+    for text in ["trait S { ghost x: { T } }", "impl S { ghost x = { y } }"] {
+        let file = parse_rattle(text, Limits::default());
+        assert_eq!(file.diagnostics()[0].code, "syntax.expectedBody");
+    }
+}
+
+#[test]
+fn result_type_can_borrow_an_opaque_type() {
+    for ty in [
+        "&'a impl T",
+        "&&'a impl T",
+        "&'a mut impl T",
+        "&'a pin mut spec",
+        "&pin const spec",
+        "&'a pin const impl T",
+        "&&'a mut spec",
+    ] {
+        for clause in ["", "ensures { specs.x }"] {
+            let text = format!("fn f<'a>() -> {ty} {clause} {{ body }}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ body }");
+            assert_eq!(
+                file.regions().len(),
+                usize::from(!clause.is_empty()),
+                "{text}"
+            );
+        }
+    }
+}

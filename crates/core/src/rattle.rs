@@ -334,10 +334,11 @@ impl<'a> Parser<'a> {
             "impl" => {
                 self.angle_depth == 0
                     && !self.header.last().is_some_and(|prev| {
-                        matches!(
-                            prev.spelling(text),
-                            "->" | "&" | "&&" | "mut" | "*" | "const" | ":" | "+"
-                        )
+                        prev.kind == TokenKind::Lifetime
+                            || matches!(
+                                prev.spelling(text),
+                                "->" | "&" | "&&" | "mut" | "*" | "const" | ":" | "+"
+                            )
                     })
             }
             _ => false,
@@ -418,6 +419,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // A named struct or enum variant has a comma-separated field
+    // list. A trait or impl instead requires a semicolon after a ghost item.
+    fn in_named_fields(&self) -> bool {
+        match self.blocks.as_slice() {
+            [.., Block { item: Some(i), .. }] => self.file.items[*i].kind == ItemKind::Struct,
+            [.., Block { item: Some(i), .. }, Block { item: None, .. }] => {
+                self.file.items[*i].kind == ItemKind::Enum
+            }
+            _ => false,
+        }
+    }
+
     fn open(&mut self, open: Token) {
         self.declaration();
         let text = self.file.text;
@@ -434,7 +447,12 @@ impl<'a> Parser<'a> {
                 _ => None,
             };
             if let Some(intro) = intro {
+                let field = item.kind == ItemKind::Ghost && self.in_named_fields();
                 self.guest(open, item.name, intro);
+                if field {
+                    // The last field may end at the closing brace, without a comma.
+                    self.pending = None;
+                }
                 self.reset_header();
                 return;
             }
