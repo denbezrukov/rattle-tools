@@ -68,7 +68,7 @@ Read the [pinned client findings](../superpowers/specs/2026-12-21-editor-deliver
 | 042 | 16 | Should `.core.antt` be excluded separately? | Check the selector and outbound messages for the longer suffix. A general `.antt` association can match both. |
 | 043 | 16 | Should the extension validate the launch arguments? | Run with a path containing spaces. Observe exactly `lsp` and `--pair`, with no extra `--stdio` or shell parsing. |
 | 044 | 16 | Should settings tests use real workspace trust? | Inspect the effective launch with a machine setting, folder override and untrusted folder. Repeat outside the default test launcher. |
-| 045 | 16 | Should the client handle a diagnostics queue without version support? | Delay the worker across undo and inspect visible marks after full synchronization. Compare against the actual sent set. |
+| 045 | 16 | Should the client handle a diagnostics queue without version support? | Wait for both Remove errors, undo and inspect the wire clear and UI. Separately delay already-sent diagnostics in order. Keep the worker race in task 15. |
 | 046 | 16 | Should a missing capability count as failed startup? | Remove completion from initialize. Keep coloring, supply an actionable message, restore the binary and verify a successful jump. |
 | 047 | 17 | Should both file types share a native descriptor? | Use unified IDEA 2026.1.4 with the LSP module. Record one process and the selected project root in both opening orders. |
 | 048 | 17 | Should IDEA use an application-local executable? | Set a path outside the project. Test a project setting, a link back into the tree and a missing program without running project code. |
@@ -80,7 +80,7 @@ Read the [pinned client findings](../superpowers/specs/2026-12-21-editor-deliver
 | 054 | 18 | Should Zed launch be checked above the Wasm layer? | Inspect scoped path, argument and environment precedence. Leave the client unverified if a workspace override can take effect. |
 | 055 | 18 | Is an actual guest range needed? | Compare both guest layers with the host's raw captures. Exercise byte braces, comments, truncation and recovery after edits. |
 | 056 | 18 | Should both grammar sources be reproducible? | Pin sources, generation inputs, notices, CLI, ABI and queries. Compare every changed expected tree before accepting an update. |
-| 057 | 18 | Should the packaged language providers be retested? | Repeat the workflow with the real distribution split. Count sessions and test missing definitions and missing completion guidance. |
+| 057 | M3 | Should the packaged language providers be retested? | Repeat the workflow with the real distribution split. Count sessions and test missing definitions and missing completion guidance. |
 | 058 | 19 | Should correctness precede a timing sample? | Reject the wrong range or revision before ranking. Check p95 of 1 through 100 ms equals 95 ms. |
 | 059 | 19 | Should warm numbers carry a noise estimate? | Require at least 100 valid observations per warm workload per trial, three pairs, raw failures, cold starts and retained memory. |
 | 060 | 20 | Can a missing row prevent M1 sign-off? | Remove one client result deliberately. Require all three offline runs and the baseline on the same macOS arm64 product revision. |
@@ -148,6 +148,25 @@ This is a local feasibility result on Linux x86-64. It isolates a possible cause
 3. In a disposable copy, keep host brace tokens around an optional interior node. Capture the inner node and preserve leading trivia. Keep a zero-length body free of spurious captures. All 100 nonempty shapes and both target ranges then matched.
 4. Compare the candidate with the framing rules adapted from [Rattle's scanner](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/syntax/src/antt_text.rt#L65-L106). Combine triples of 46 text fragments with five suffixes. Exclude 258,397 generated candidates whose intended endpoint the reference did not establish, then deduplicate the retained interiors. The first run failed on three of the 213,142 distinct interiors in both cold and incremental parsing. A malformed byte literal had consumed the dot before `b'`. Resuming in word mode for that dotted name fixed all three. Rerunning the selected set produced zero disagreements and zero wrong endpoints. This compares lexical boundaries only. It cannot establish validity of AnTT terms or recovery on the excluded inputs.
 5. The final candidate passed 151 of the original 152 tree expectations. One tree now had four `antt_content` children under their respective `antt_block` nodes. Changing only those four expectations in the disposable copy produced 152 passes. The highlight, injection and tag queries ran on Base. The changed tree still needs review. No upstream expectation changed here.
+6. Feed the corrected host ranges into the actual [AnTT guest grammar](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/editors/tree-sitter/grammar.js#L227-L250) via `ts_parser_set_included_ranges` over the full file. All 11 regions on Base parsed without tree errors. In 100 edited files, both guest `.larger` projections matched the expected file offsets. The guest projection includes the dot. The member selected for navigation excludes it. This check uses native parsers, without loading Zed or exercising its Wasm or UI.
+
+### Recreate the three scanner failures
+
+Use these UTF-8 bytes between `fn f(x: u8) -> u8 ensures {` and `} { x }` without inserting any other whitespace. The final LF in each interior is significant. The expected capture ends immediately before the host's closing brace. None of these malformed cases is a claim about a valid term.
+
+| Interior bytes in hexadecimal | Expected half-open interior |
+|---|---|
+| `62272e62272227207d0a` | `[27,37)` |
+| `62272e62275c2227207d0a` | `[27,38)` |
+| `62272e62277b27207d0a` | `[27,37)` |
+
+For the larger comparison use the following two JSON arrays of fragments and suffixes. Concatenate each ordered triple with each suffix. Wrap the result in braces and append ` { x }` for the framing check. Retain the interior only when the reference closes at the intended brace. Sort unique UTF-8 byte strings lexicographically. Write each length as an unsigned 32-bit little-endian integer followed by the bytes. Both runs used SHA-256 `1c2560ea89950f4257ca16d3bb527505a4171278eb4aa9393acc3f6063b5970f`. Replace the interior of the previous tree in that order for incremental parsing.
+
+```json
+[[""," ","\t","\r","\n","\r\n","(",")","λ","⦃","⦄","🦀",".","..","@","»","«","«}»","«x»","\"","\"}\"","\\","'","b","b'","b'{","b'}'","b'{'","b'\"'","b'\\\"'","b'\\\\'","b'\\q'","b'\\x11'","--","-- }\n","-","{-","-}","{-{-}-}-}","{","}","!}","{!","{![ x ]!}","specs.","x"],[""," x"," }\n"," \n "," -- }\n"]]
+```
+
+### Check the fixture
 
 Reproduce the two target ranges directly on the unmodified pair with Python 3 from the repository root.
 
