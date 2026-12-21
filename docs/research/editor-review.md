@@ -174,6 +174,29 @@ The final guest matrix crosses ten file prefixes with ten prefixes of the second
 [["// note\n","\n","\r\n","// λ 🦀\n","// β\r\n\r\n","/* comment */ ","/* 🦀 */\n","/* λ */ ","// }\n\n\n","// .larger\r\n"],[" result ≡ "," {- } {- { -} -} result ≡ "," λ β. "," b'}' ≡ "," \"}\" ≡ "," «x» ≡ ","\n  result ≡ ","\r\n   result ≡ "," -- }\n  result ≡ "," 🦀 ≡ "]]
 ```
 
+### Recreate the 100 raw captures
+
+The two arrays give the ten owners and ten bodies. Substitute their values into the following UTF-8 templates. The initial four spaces on line two are significant. Expect the capture to start at the first byte of BODY and end just before the closing brace. Compare this with the unmodified query as a negative control.
+
+```json
+[["requires","ensures","always","canceled","panics_only_if","spec","total_if","ghost limit:","ensures outcome","prove!"],[" result ≡ x "," b'}' ≡ x "," {- } {- { -} -} x "," \"}\" ≡ x "," «a}b» x "," {x} ≡ {y} "," -- } \n   x ","{![ x ]!}","🦀 λ β"," x\r\n  {- } -} y "]]
+```
+
+```text
+fn f(x: u8) -> u8
+    OWNER {BODY}
+{ x }
+```
+
+For `prove!` use a body statement instead.
+
+```text
+fn f(x: u8) -> u8
+    { prove! {BODY}; x }
+```
+
+The separate experiment bundle identifies the disposable grammar patch by SHA-256 `8945abc77296e7861b434db6ae14def055a146c633e1e742323020a34fe10cc3`. It applies only to the pinned candidate. The original source, generated parser and edited tree expectation remain outside this project.
+
 ### Check the fixture
 
 Reproduce the two target ranges directly on the unmodified pair with Python 3 from the repository root.
