@@ -79,7 +79,7 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
             && matches!(name.text, "infix" | "infixl" | "infixr" | "unfolding")
         {
             let valid = if name.text == "unfolding" {
-                unfolding_names(tail)
+                reference_count(tail).is_some()
             } else {
                 matches!(tail, [level, names @ ..]
                     if level.kind == TokenKind::Number && !names.is_empty()
@@ -91,6 +91,23 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
                 index.reject(Cause::InvalidDeclaration, name.span);
             }
             return;
+        }
+
+        // In `pub instances S = (a, b)`, S names a public set.
+        // Match the whole header because a function can also be named
+        // `instances`.
+        if public
+            && marks.len() == 1
+            && name.text == "instances"
+            && !malformed
+            && !damaged
+            && let [set, eq, members @ ..] = tail
+            && eq.kind == TokenKind::Punctuation
+            && eq.text == "="
+            && is_name(*set)
+            && instance_members(members)
+        {
+            return index.reject(Cause::UnsupportedExport, name.span);
         }
 
         let import = name.text == "from" && divider.is_none() || matches!(name.text, "use" | "mod");
@@ -257,39 +274,98 @@ fn is_name(p: Part<'_>) -> bool {
         )
 }
 
-// In a qualified name a segment such as the "coe" of DFunLike.coe
-// may be a keyword on its own. Both sides of the dot must be adjacent.
-fn unfolding_names(mut parts: &[Part<'_>]) -> bool {
-    if parts.is_empty() {
-        return false;
+// An instance set names one reference or has one parenthesized body.
+// Check the outer tuple separators. Leave the terms themselves opaque.
+fn instance_members(parts: &[Part<'_>]) -> bool {
+    if let [open, inside @ .., close] = parts
+        && open.text == "("
+        && close.text == ")"
+    {
+        if inside.iter().any(|p| p.depth == 0) {
+            return false;
+        }
+        let mut fields = inside.split(|p| p.depth == 1 && p.text == ",").peekable();
+        let mut count = 0;
+        while let Some(field) = fields.next() {
+            let Some(first) = field.first() else {
+                // A trailing comma is legal only after two or more entries.
+                return count >= 2 && fields.peek().is_none();
+            };
+            if first.text == "pub" && field.get(1).is_none_or(|p| p.text != ".") {
+                return false;
+            }
+            count += 1;
+        }
+        true
+    } else {
+        reference_count(parts) == Some(1)
     }
+}
+
+// An unfolding line accepts one or more references. A set can name just
+// one. In dotted names even a keyword or number can be a segment.
+fn reference_count(mut parts: &[Part<'_>]) -> Option<usize> {
+    let segment = |p: Part<'_>| {
+        matches!(
+            p.kind,
+            TokenKind::Word | TokenKind::EscapedName | TokenKind::Number
+        )
+    };
+    let mut count = 0;
     while let Some((&word, tail)) = parts.split_first() {
+        count += 1;
         parts = tail;
         if !parts.first().is_some_and(|p| p.text == ".") {
             if !is_name(word) {
-                return false;
+                return None;
             }
             continue;
         }
-        let mut segment = word;
+        // A numeral has no fraction. A.0.1 and 3.name are valid.
+        if word.kind == TokenKind::Number
+            && parts.get(1).is_some_and(|p| p.kind == TokenKind::Number)
+        {
+            return None;
+        }
+        let mut left = word;
         while let [dot, next, rest @ ..] = parts
             && dot.text == "."
         {
-            if segment.span.end() != dot.span.start()
+            if left.span.end() != dot.span.start()
                 || dot.span.end() != next.span.start()
-                || !matches!(segment.kind, TokenKind::Word | TokenKind::EscapedName)
-                || !matches!(next.kind, TokenKind::Word | TokenKind::EscapedName)
+                || !segment(left)
+                || !segment(*next)
+                || next.text.starts_with("--")
+                || (next.kind == TokenKind::Number && !fits_field_number(next.text))
             {
-                return false;
+                return None;
             }
-            segment = *next;
+            left = *next;
             parts = rest;
         }
         if parts.first().is_some_and(|p| p.text == ".") {
-            return false;
+            return None;
         }
     }
-    true
+    (count != 0).then_some(count)
+}
+
+// The lexer accepts arbitrary-size numerals. A numbered projection in
+// a qualified name is limited to u32 in AnTT. Check it without copying.
+fn fits_field_number(text: &str) -> bool {
+    let (radix, digits) = match text.as_bytes() {
+        [b'0', b'x', ..] => (16, &text[2..]),
+        [b'0', b'b', ..] => (2, &text[2..]),
+        [b'0', b'o', ..] => (8, &text[2..]),
+        _ => (10, text),
+    };
+    digits
+        .chars()
+        .filter(|&c| c != '_')
+        .try_fold(0_u32, |n, ch| {
+            n.checked_mul(radix)?.checked_add(ch.to_digit(radix)?)
+        })
+        .is_some()
 }
 
 // Both words can also be the name of a signature or an equation.

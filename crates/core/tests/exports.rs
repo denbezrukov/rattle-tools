@@ -454,3 +454,117 @@ fn qualified_unfolding_names_can_end_in_contextual_words() {
     );
     assert_eq!(table.exports()[0].equations.len(), 1);
 }
+
+#[test]
+fn public_instance_sets_are_not_signatures() {
+    for set in [
+        "pub instances s = (a, b)",
+        "pub instances choices = named",
+        "pub instances projections = recordName.0.1",
+        "pub instances high = Fields.4_294_967_295",
+        "pub instances words = 3.name",
+        "pub instances one = (x)",
+        "pub instances «in» = M.coe",
+        "pub {- set -} instances all =\n  (other, A.x, «in»,)",
+        "pub instances ring =\n  (one,\n  two)",
+    ] {
+        let src = format!("pub f : T\n{set}\nf = x\npub g : T\ng = x\n");
+        let table = index(&src);
+        assert!(!table.is_complete(), "{set}");
+        assert_eq!(names(&src, &table), ["f", "g"]);
+        assert!(table.exports()[0].equations.is_empty());
+        assert_eq!(table.exports()[1].equations.len(), 1);
+        let [diagnostic] = table.diagnostics() else {
+            panic!("{set} {table:?}")
+        };
+        assert_eq!(diagnostic.code, "scope.unsupported", "{set}");
+        assert_eq!(spelling(&src, diagnostic.span), "instances");
+    }
+}
+
+#[test]
+fn instances_can_still_name_a_function() {
+    let src = "pub instances : T → T\ninstances x = x\ninstances y = M.coe\n";
+    let table = index(src);
+    assert!(table.is_complete() && table.diagnostics().is_empty());
+    assert_eq!(names(src, &table), ["instances"]);
+    assert_eq!(table.exports()[0].equations.len(), 2);
+
+    let private = index("instances tools = (a, b)\n");
+    assert!(private.is_complete() && private.diagnostics().is_empty());
+    assert!(private.exports().is_empty());
+}
+
+#[test]
+fn malformed_instance_sets_stay_damaged() {
+    for src in [
+        "pub instances",
+        "pub instances s",
+        "pub instances = a",
+        "pub instances s =",
+        "pub instances s = (a, b",
+        "pub instances s = X.",
+        "pub instances s = 2.3",
+        "pub instances s = A.0x100000000",
+        "pub instances s = A.4_294_967_296",
+        "pub instances s = ()",
+        "pub instances s = (,)",
+        "pub instances s = (x,)",
+        "pub instances s = (x,,y)",
+        "pub instances s = (x, pub y)",
+        "pub instances s = a b",
+        "pub instances s = (a) b",
+        "pub instances 1 = a",
+        "pub instances s = @",
+        "pub «instances» s = x",
+        "abbrev pub instances s = x",
+    ] {
+        let table = index(src);
+        assert!(table.exports().is_empty() && !table.is_complete(), "{src}");
+        assert!(
+            table
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "syntax.declaration"),
+            "{src} {table:?}"
+        );
+    }
+}
+
+#[test]
+fn dotted_reference_segments_can_be_numeric() {
+    for name in [
+        "pkg.1",
+        "3.a",
+        "A.0.f",
+        "A.12.B",
+        "pkg.0xff",
+        "A.0xffff_ffff",
+        "A.0b1",
+        "A.0o7",
+    ] {
+        let src = format!("pub f : T\nunfolding {name} g\nf = a");
+        let table = index(&src);
+        assert!(
+            table.is_complete() && table.diagnostics().is_empty(),
+            "{src} {table:?}"
+        );
+        assert_eq!(table.exports()[0].equations.len(), 1);
+    }
+    for bad in [
+        "2.3",
+        "0",
+        "A.",
+        "a..b",
+        "A .1",
+        "A. 1",
+        "A.4294967296",
+        "B.0x100000000",
+        "B.--word",
+    ] {
+        let src = format!("pub f : T\nunfolding {bad}\nf = a");
+        let table = index(&src);
+        assert!(!table.is_complete(), "{src} {table:?}");
+        assert!(table.exports()[0].equations.is_empty());
+    }
+}
