@@ -215,3 +215,47 @@ PY
 ```
 
 Compare the displayed text with the injected layer. This snippet validates the fixture boundaries only. It never loads an editor or runs a parser.
+
+## Linux editor trials
+
+These trials used isolated Linux x86-64 profiles with networking off. VS Code ran a disposable extension and a controlled stdio peer. Zed ran a grammar experiment with language servers disabled. The IntelliJ test ran Kotlin without the desktop. All three Rattle Tools integrations remain unverified.
+
+### VS Code and a delayed suggestion
+
+VS Code 1.151.1 and `vscode-languageclient` 12.0.0 ran 100 fresh profiles. Each row used ten caller texts including emoji, combining marks and tabs. Only the first request could return `member`, inserted at the original trailing dot. Later requests returned no items. The provider change replaced `one` with `two` without moving focus from the caller. The guard compared both document versions before and after the client awaited the answer.
+
+| Change and timing | Original request canceled | Old item inserted | With the guard, canceled | With the guard, inserted |
+|---|---:|---:|---:|---:|
+| Unchanged control | 0/10 | 10/10 | 0/10 | 10/10 |
+| Type matching `mem` before release | 0/10 | 10/10 | 2/10 | 0/10 |
+| Change provider before release | 4/10 | 6/10 | 2/10 | 0/10 |
+| Change provider after the resolve request | 0/10 | 10/10 | 0/10 | 9/10 |
+
+Two more controls complete the 100 runs. Typing `other` before release resulted in two cancellations and 0/10 insertions. Dismissing the suggestion list on the provider change after the resolve request resulted in zero cancellations and 0/10 insertions. A global dismissal could interrupt an unrelated list. Treat it as a control only.
+
+For both the matching prefix and the provider edit before release, eight of ten guarded trials returned the item to the middleware. The guard dropped all eight. A check at delivery cannot invalidate an item already held by the editor. The experiment observed `completionItem/resolve`, the accept command, the complete buffers and wire traffic. A resolve request alone does not establish visibility. Cancellation and timing can vary on replay. These are counts from this run, without an estimate of failure probability or any Rattle semantic check.
+
+### VS Code startup and close
+
+- In ten activation profiles, declaring both language events worked in both opening orders. Without events or language configurations, the extension stayed inactive for the 1.2 second observation window. A separate control file then activated it. With one event, only that language activated it on first open. Two language configurations also worked. Eight runs used Restricted Mode and two disabled trust checks. A machine setting kept its user value when the folder overrode an ordinary setting. Repeat in a trusted folder with trust checks enabled.
+- Nine separate wire traces included launch, document lifetime and an ordinary Rust file. Explicit stdio transport added `--stdio`. Omitting the field preserved both arguments. The default working directory was the project. Supplying a directory outside the project worked. The client advertised no versioned diagnostics support.
+- The language selector sent both `.core.labbeta` and `.CORE.LABBETA`. An exclusion glob in lowercase missed the uppercase file. Comparing the lowercased path suffix excluded both from open, change and close in either order. Request handlers still need their own checks.
+- With `openTextDocument` and `showTextDocument`, 0/4 synchronized files produced `didClose` within the trial, which waited 4.5 seconds per file for `isClosed`. Using `vscode.open` produced 4/4. The host [retains document references](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocuments.ts#L327-L339) under [bounded limits](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocuments.ts#L29-L38). Both controls reverted the edit before closing the tab. Genuine dirty discard remains a separate test.
+
+### IntelliJ document lifetime
+
+The Kotlin trial compiled six unmodified files from the [IDEA 2026.1.4 source revision](../superpowers/specs/2026-12-21-editor-delivery-design.md#intellij-idea) with simulated file, project, document, scheduling and client services. Ten cases across ten text prefixes passed. Each of five deliberate defects failed. Restoring the original files reproduced all 100 results.
+
+A dirty provider hidden by closing the last tab stayed open to the server and replayed on restart. Reverting before closing allowed a close. Clearing the dirty flag afterward made the file eligible for closure in a later scan. The test explicitly invoked that close. The real IDE must still demonstrate discard, message order, disk preservation and the next jump.
+
+### Zed guest ranges and cursor checks
+
+Zed 1.33.0 stable.403 (`3b41dc26161f439597e42a189131869c46775d8c`) loaded the original and revised Wasm grammars in separate profiles. This release differs from the source snapshot used in the [design review](../superpowers/specs/2026-12-21-editor-delivery-design.md#zed). For each grammar, three static inputs gave 11 Base regions, 100 synthetic clauses and 1,100 regions from 100 concatenated Base variants. The syntax map log recorded both braces in every original injection. The revised grammar matched all 1,211 expected interiors, including `[358,427)` and `[722,751)`. These traces cover layer construction. Live editing, visible highlighting, server sharing and launch safety remain open.
+
+Separately, the draft scanner at `2ad02d5d8322` agreed with the adapted framing rules on 486,680 combinations and 100 rounds of 10,000 generated inputs, including early and missing closes. Substituting standalone AnTT tokens for embedded scanning disagreed on 31,979 of the million generated inputs. This comparison shares a reference model with the [grammar experiment](#grammar-experiment).
+
+Cold and incremental parses of 380,882 distinct interiors matched the expected ranges with the revised grammar in native and Wasm runs. The first attempted fix still failed on four of these inputs. A separate Wasm harness checked 100 sequences of 12 text snapshots for stale or displaced `.larger` captures. Those edits ran outside Zed.
+
+### Replay the trials
+
+Use the maintainer handoffs `rattle-tools-editor-host-trials.zip` and `rattle-tools-editor-evidence-8945abc7.zip`. In the first archive run `python3 -I -B verify.py` to check the saved traces. Its README lists the pinned inputs, isolated commands and controls for new runs. The second archive supplies the native and Wasm grammar build recipes. Neither contains a distributable editor plugin.
