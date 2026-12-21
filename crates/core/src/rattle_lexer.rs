@@ -28,7 +28,7 @@ pub(crate) fn scan(text: &str, nesting: usize) -> Scan {
             }
             Scan::Leaf(Word, word_len(bytes))
         }
-        _ => punctuation(text),
+        _ => punctuation(bytes),
     }
 }
 
@@ -114,8 +114,8 @@ fn raw_string(text: &str) -> Option<Scan> {
     Some(Scan::Damage(Cause::UnterminatedString, text.len()))
 }
 
-fn punctuation(text: &str) -> Scan {
-    let len = match text.as_bytes() {
+fn punctuation(bytes: &[u8]) -> Scan {
+    let len = match bytes {
         [b'<', b'<', b'=', ..] | [b'>', b'>', b'=', ..] | [b'.', b'.', b'=', ..] => 3,
         [
             b'<' | b'>' | b'=' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^',
@@ -125,7 +125,12 @@ fn punctuation(text: &str) -> Scan {
         | [b'-' | b'=', b'>', ..] => 2,
         [a, b, ..] if a == b && b"<>&|:.".contains(a) => 2,
         [c, ..] if b"+-*/%&|^<>=!()[]{},:;.?#@".contains(c) => 1,
-        _ => return Scan::Leaf(Unknown, text.chars().next().unwrap().len_utf8()),
+        // Keep unknown ASCII single. The host charges one token per maximal
+        // non-ASCII run, which necessarily ends at a UTF-8 boundary.
+        _ => {
+            let wide = bytes.iter().take_while(|b| !b.is_ascii()).count();
+            return Scan::Leaf(Unknown, wide.max(1));
+        }
     };
     Scan::Leaf(Punctuation, len)
 }

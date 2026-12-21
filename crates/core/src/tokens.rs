@@ -39,7 +39,7 @@ pub enum TokenKind {
     Character,
     Byte,
     Punctuation,
-    /// A character outside the current language's lexical forms.
+    /// An unrecognized character, a non-ASCII Rattle run or a malformed AnTT numeral.
     Unknown,
     /// An unterminated token. Its diagnostic covers these bytes.
     Damaged,
@@ -194,11 +194,17 @@ pub(crate) enum Scan {
     TooDeep(usize),
 }
 
+// LF ends the line in both scanners. Leave the entire CRLF for trivia so
+// token, diagnostic and refusal boundaries remain usable by the editor.
+fn before_newline(text: &str, lf: usize) -> usize {
+    lf - usize::from(text.as_bytes()[..lf].ends_with(b"\r"))
+}
+
 pub(crate) fn line_comment(text: &str) -> Scan {
-    Scan::Leaf(
-        TokenKind::LineComment,
-        text.find('\n').unwrap_or(text.len()),
-    )
+    let end = text
+        .find('\n')
+        .map_or(text.len(), |lf| before_newline(text, lf));
+    Scan::Leaf(TokenKind::LineComment, end)
 }
 
 /// Both languages use two-byte ASCII markers. A marker consumes both bytes,
@@ -239,7 +245,7 @@ pub(crate) fn quoted(text: &str, content: usize, kind: TokenKind, single_line: b
     let mut escaped = false;
     for (offset, ch) in text[content..].char_indices() {
         if single_line && ch == '\n' {
-            return Scan::Damage(cause, content + offset);
+            return Scan::Damage(cause, before_newline(text, content + offset));
         }
         if ch == closing && !escaped {
             return Scan::Leaf(kind, content + offset + ch.len_utf8());
