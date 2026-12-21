@@ -20,7 +20,8 @@ pub enum RegionKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Region {
     pub kind: RegionKind,
-    /// The function or ghost declaration name, or the keyword of an anonymous ghost import.
+    /// Name of the containing declaration, or the keyword of a ghost import.
+    /// Closures and async blocks retain the enclosing function as owner.
     pub owner: Span,
     pub keyword: Span,
     pub name: Option<Span>,
@@ -51,6 +52,10 @@ pub(crate) struct Introducer {
 }
 
 impl Introducer {
+    pub fn starts_clause(word: &str) -> bool {
+        matches!(word, "ghost" | "for") || clause_word(word).is_some()
+    }
+
     // Match only the tail of a signature. An optional name or star belongs
     // to the clause, never to the AnTT input.
     pub fn clause(text: &str, header: &[Token]) -> Option<Self> {
@@ -86,25 +91,7 @@ impl Introducer {
                 (keyword, before) = before.split_last()?;
             }
             let kind = clause_word(keyword.spelling(text))?;
-            if before.last().is_some_and(|t| {
-                t.kind == TokenKind::Lifetime && !before.iter().any(|u| u.spelling(text) == "where")
-                    || matches!(
-                        t.spelling(text),
-                        "->" | "::"
-                            | ":"
-                            | "+"
-                            | "&"
-                            | "&&"
-                            | "?"
-                            | "*"
-                            | "mut"
-                            | "const"
-                            | "impl"
-                            | "dyn"
-                            | "as"
-                            | "where"
-                    )
-            }) {
+            if expects_type(text, before) {
                 return None;
             }
             Some(Self::new(kind, keyword.span, label, starred))
@@ -126,6 +113,47 @@ impl Introducer {
             starred,
         }
     }
+}
+
+// A lifetime after & starts a reference. A lifetime in a bound such
+// as impl Trait + 'a instead completes that bound.
+pub(crate) fn reference_lifetime(text: &str, header: &[Token]) -> bool {
+    matches!(header, [.., borrow, lifetime] if lifetime.kind == TokenKind::Lifetime
+        && matches!(borrow.spelling(text), "&" | "&&"))
+}
+
+fn expects_type(text: &str, header: &[Token]) -> bool {
+    let Some((last, rest)) = header.split_last() else {
+        return false;
+    };
+    if last.kind == TokenKind::Lifetime {
+        return reference_lifetime(text, header);
+    }
+    if last.spelling(text) == ">" {
+        // A binder such as for<'a> still needs its trait path.
+        let mut prefix = rest
+            .iter()
+            .rev()
+            .skip_while(|t| t.kind == TokenKind::Lifetime || t.spelling(text) == ",");
+        return prefix.next().is_some_and(|t| t.spelling(text) == "<")
+            && prefix.next().is_some_and(|t| t.spelling(text) == "for");
+    }
+    matches!(
+        last.spelling(text),
+        "->" | "::"
+            | ":"
+            | "+"
+            | "&"
+            | "&&"
+            | "?"
+            | "*"
+            | "mut"
+            | "const"
+            | "impl"
+            | "dyn"
+            | "as"
+            | "where"
+    )
 }
 
 fn clause_word(word: &str) -> Option<RegionKind> {

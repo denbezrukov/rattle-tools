@@ -1,7 +1,7 @@
 //! Structural pass for Rattle. Signatures decide when to read embedded
 //! tokens. A separate body check can walk the same file-relative leaves.
 
-use crate::regions::Introducer;
+use crate::regions::{Introducer, reference_lifetime};
 use crate::{
     Diagnostic, DiagnosticCause as Cause, Language, Limits, Region, RegionKind, Span, Token,
     TokenCursor, TokenKind,
@@ -81,7 +81,7 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         header: Vec::new(),
         angle_depth: 0,
         damaged_header: false,
-        named_function: false,
+        declaration_kind: None,
         uncertain: false,
         pending: None,
         location: Location::default(),
@@ -122,6 +122,15 @@ struct Block {
     host_depth: usize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Declaration {
+    Function,
+    Container,
+    ClosureParameters,
+    AfterParameters,
+    InlineContract,
+}
+
 struct Parser<'a> {
     cursor: TokenCursor<'a>,
     file: RattleFile<'a>,
@@ -130,7 +139,7 @@ struct Parser<'a> {
     header: Vec<Token>,
     angle_depth: usize,
     damaged_header: bool,
-    named_function: bool,
+    declaration_kind: Option<Declaration>,
     // If host framing disagrees there is no trustworthy restart offset.
     uncertain: bool,
     // A signature remains pending across any number of clauses.
@@ -167,8 +176,8 @@ impl<'a> Parser<'a> {
                     let start = self.file.tokens.len() - 1;
                     let end = self.group(t);
                     self.file.opaque.push(start..self.file.tokens.len());
-                    if self.named_function {
-                        // A macro type is part of the current function signature.
+                    if self.declaration_kind.is_some() {
+                        // A macro type is part of the current signature.
                         self.header.extend(end);
                     } else {
                         self.reset_header();
@@ -213,8 +222,9 @@ impl<'a> Parser<'a> {
                 spelling => {
                     match spelling {
                         "<" if self.starts_type_arguments() => self.angle_depth += 1,
-                        ">" => self.angle_depth = self.angle_depth.saturating_sub(1),
-                        ">>" => self.angle_depth = self.angle_depth.saturating_sub(2),
+                        "<<" if self.starts_type_arguments() => self.angle_depth += 2,
+                        ">" | ">=" => self.angle_depth = self.angle_depth.saturating_sub(1),
+                        ">>" | ">>=" => self.angle_depth = self.angle_depth.saturating_sub(2),
                         _ => {}
                     }
                     self.header.push(t)
@@ -310,23 +320,88 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // A closure without a result type or clauses can have any expression
+    // as its body. Return to expression mode before consuming its first token.
+    fn inline_header(&mut self, word: &str) -> bool {
+        use Declaration::{AfterParameters, ClosureParameters, InlineContract};
+        // A closing brace clears the header but still ends a pattern
+        // or expression before a following infix operator.
+        let prev = self.file.tokens[..self.file.tokens.len() - 1]
+            .iter()
+            .rev()
+            .find(|t| !t.is_trivia())
+            .map(|t| t.spelling(self.file.text));
+        match self.declaration_kind {
+            Some(ClosureParameters) => {
+                if word == "|" {
+                    self.declaration_kind = Some(AfterParameters);
+                }
+                return true;
+            }
+            Some(AfterParameters) => {
+                if word == "move" && prev == Some("async") {
+                    return true;
+                }
+                if word == "->" || Introducer::starts_clause(word) {
+                    self.declaration_kind = Some(InlineContract);
+                    return true;
+                }
+                self.declaration_kind = None;
+            }
+            Some(InlineContract) => return true,
+            Some(_) => return false,
+            None => {}
+        }
+        // Exclude infix | and ||, including before a struct literal named spec.
+        let operand = matches!(
+            prev,
+            None | Some(
+                "(" | "["
+                    | "{"
+                    | ";"
+                    | "="
+                    | ","
+                    | "=>"
+                    | ":"
+                    | "move"
+                    | "return"
+                    | "async"
+                    | "break"
+                    | "in"
+            )
+        );
+        self.declaration_kind = match word {
+            "async" => Some(AfterParameters),
+            "||" if operand => Some(AfterParameters),
+            "|" if operand => Some(ClosureParameters),
+            _ => None,
+        };
+        self.declaration_kind.is_some()
+    }
+
     // A named function is a declaration. A bare fn(...) can still be
     // part of the previous result type, including through unsafe/extern.
     fn recover_header(&mut self, t: Token) {
         let text = self.file.text;
+        if self.function().is_some()
+            && self.pending.is_none()
+            && self.inline_header(t.spelling(text))
+        {
+            return;
+        }
         if t.is_name()
             && self
                 .header
                 .last()
                 .is_some_and(|prev| prev.spelling(text) == "fn")
         {
-            if self.pending.is_some() || self.named_function {
+            if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
                 let keyword = self.header.pop().unwrap();
                 self.declaration();
                 self.missing_body();
                 self.header.push(keyword);
             }
-            self.named_function = true;
+            self.declaration_kind = Some(Declaration::Function);
             return;
         }
         let begins = match t.spelling(text) {
@@ -334,7 +409,7 @@ impl<'a> Parser<'a> {
             "impl" => {
                 self.angle_depth == 0
                     && !self.header.last().is_some_and(|prev| {
-                        prev.kind == TokenKind::Lifetime
+                        reference_lifetime(text, &self.header)
                             || matches!(
                                 prev.spelling(text),
                                 "->" | "&" | "&&" | "mut" | "*" | "const" | ":" | "+"
@@ -343,9 +418,12 @@ impl<'a> Parser<'a> {
             }
             _ => false,
         };
-        if begins && (self.pending.is_some() || self.named_function) {
-            self.declaration();
-            self.missing_body();
+        if begins {
+            if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
+                self.declaration();
+                self.missing_body();
+            }
+            self.declaration_kind = Some(Declaration::Container);
         }
     }
 
@@ -353,7 +431,7 @@ impl<'a> Parser<'a> {
         self.header.clear();
         self.angle_depth = 0;
         self.damaged_header = false;
-        self.named_function = false;
+        self.declaration_kind = None;
     }
 
     fn missing_body(&mut self) {
@@ -369,7 +447,7 @@ impl<'a> Parser<'a> {
     // A nested function has the same signature grammar as an outer one.
     // In particular, a semicolon in an array length is not an item terminator.
     fn in_signature(&self) -> bool {
-        self.function().is_none() || self.named_function
+        self.function().is_none() || self.declaration_kind.is_some()
     }
 
     fn starts_type_arguments(&self) -> bool {
@@ -385,14 +463,13 @@ impl<'a> Parser<'a> {
 
     fn in_type_argument(&self) -> bool {
         self.angle_depth > 0
-            && self
-                .header
-                .last()
-                .is_some_and(|t| matches!(t.spelling(self.file.text), "<" | ","))
+            && self.header.last().is_some_and(|t| {
+                matches!(t.spelling(self.file.text), "<" | "," | "=" | ">=" | ">>=")
+            })
     }
 
     fn declaration(&mut self) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.declaration_kind == Some(Declaration::InlineContract) {
             return;
         }
         let text = self.file.text;
@@ -449,8 +526,17 @@ impl<'a> Parser<'a> {
     }
 
     fn open(&mut self, open: Token) {
-        self.declaration();
         let text = self.file.text;
+        if self.declaration_kind == Some(Declaration::InlineContract)
+            && let Some(owner) = self.function()
+            && let Some(intro) = Introducer::clause(text, &self.header)
+        {
+            self.guest(open, owner, intro);
+            self.reset_header();
+            self.declaration_kind = Some(Declaration::InlineContract);
+            return;
+        }
+        self.declaration();
         if let Some(id) = self.pending {
             let item = &self.file.items[id];
             let intro = match item.kind {
@@ -506,7 +592,7 @@ impl<'a> Parser<'a> {
     }
 
     fn close(&mut self, t: Token) {
-        if self.pending.is_some() || self.named_function {
+        if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
             self.declaration();
             self.missing_body();
         }
@@ -599,7 +685,7 @@ impl<'a> Parser<'a> {
             || self.pending.is_some_and(|id| self.file.items[id].damaged);
         // When Rattle skips an item inside a body it counts all three
         // bracket families. A proof expression is only in the outer scan.
-        let nested = self.function().is_some() && intro.kind != RegionKind::Proof;
+        let nested = self.function().is_some() && self.pending.is_some();
         let cause = if !closed && !damaged {
             Some(Cause::UnclosedBrace)
         } else if closed

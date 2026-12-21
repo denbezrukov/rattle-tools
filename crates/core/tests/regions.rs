@@ -545,3 +545,137 @@ fn nested_macro_type_and_proof_use_different_grammars() {
     assert_eq!(part(text, proof.owner), "g");
     assert_eq!(proof.owner, clause.owner);
 }
+
+#[test]
+fn const_parameter_defaults_do_not_own_item_bodies() {
+    for wrapper in ["@", "fn outer() { @ }", "mod m { @ }"] {
+        for decl in [
+            "struct S<const N: usize = { 3 }> { field: [u8; N] }",
+            "struct S<const N: usize = { 3 }> { ghost n: { Nat } }",
+            "struct S<const N: usize = { 1 + { 2 } }> { field: T }",
+            "struct S<const N: T<U>={ 3 }> { field: T }",
+            "struct S<const N: T<U<V>>={ 3 }> { field: T }",
+            "enum S<const N: usize = { 3 }> { A, B }",
+            "trait S<const N: usize = { 3 }> { fn g(); }",
+            "fn S<const N: usize = { 3 }>() ensures { specs.x } { body }",
+            "struct S<T: A<<B as C>::D, { 3 }>> { field: T }",
+        ] {
+            let text = wrapper.replace('@', decl);
+            let f = clean(&text);
+            let item = f
+                .items()
+                .iter()
+                .find(|i| part(&text, i.name) == "S")
+                .expect(&text);
+            let body = part(&text, item.body.expect(&text));
+            assert!(decl.ends_with(body), "{text}: {body}");
+            assert!(body.starts_with("{ "), "{text}");
+            assert_eq!(
+                f.regions().len(),
+                usize::from(decl.contains("ghost") || decl.contains("ensures")),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_lifetime_bounds_allow_contracts() {
+    for ty in [
+        "impl T + 'a",
+        "dyn T + 'static",
+        "&'a dyn T + 'a",
+        "impl T + 'a + 'b",
+        "impl T where 'b: 'a",
+        "impl T where U: 'a",
+    ] {
+        for clause in [
+            "requires",
+            "ensures",
+            "spec",
+            "always",
+            "total_if",
+            "panics_only_if result",
+        ] {
+            let text = format!("fn f<'a, 'b>() -> {ty} {clause} {{ specs.x }} {{ body }}");
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), " specs.x ");
+            assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ body }");
+        }
+    }
+    for ty in [
+        "&'a spec",
+        "&&'a spec",
+        "&'static spec",
+        "impl for<'a> spec",
+        "impl T + for<'a,'b> spec",
+    ] {
+        let text = format!("fn f() -> {ty} {{ body }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ body }");
+    }
+}
+
+#[test]
+fn contracts_on_closures_and_async_blocks_stay_with_the_enclosing_item() {
+    for head in [
+        "move |queue|",
+        "|a: u8, &b| -> u8",
+        "async move |q|",
+        "||",
+        "async",
+        "async move",
+        "|a: [u8; 3]| -> [u8; 3]",
+        "|| -> impl T",
+    ] {
+        let text = format!(
+            "fn visit() {{ spawn({head} requires cond {{ specs.ok the-fn f }} ensures {{ specs.done }} {{ x }}); }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 2, "{text}");
+        for r in file.regions() {
+            assert_eq!(part(&text, r.owner), "visit");
+        }
+        assert_eq!(
+            part(&text, file.regions()[0].interior),
+            " specs.ok the-fn f "
+        );
+    }
+    let file = clean("fn f(){ let x = || ghost z: { T } ensures { specs.x } { 0 }; }");
+    assert_eq!(file.regions().len(), 2);
+    assert_eq!(file.items().len(), 1);
+}
+
+#[test]
+fn closures_do_not_hide_an_ordinary_expression_or_declaration() {
+    for text in [
+        "fn f(){ let g = |x| call(prove! { specs.x }); }",
+        "fn f(){ let g = || (prove! { specs.x }); }",
+        "fn f(){ async fn g() ensures { specs.x } {} }",
+        "fn f(){ let g = async { prove! { specs.x }; }; }",
+    ] {
+        assert_eq!(clean(text).regions().len(), 1, "{text}");
+    }
+    for text in [
+        "fn f(){ let x = a || spec { field: false }; }",
+        "fn f(){ let x = a | b | spec { field: false }; }",
+        "fn f(){ let x = || call(spec { field: true }); }",
+    ] {
+        assert!(clean(text).regions().is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn patterns_after_record_braces_are_not_closures() {
+    for s in [
+        "let (A { value, .. } | B(value)) = x;",
+        "match x { Some((_, A { .. } | B(_))) => false, _ => true }",
+        "match x { Some(A { .. } | B { .. } | C) => false, _ => true }",
+    ] {
+        let text = format!("fn f() {{ {s} }}");
+        assert!(clean(&text).regions().is_empty(), "{text}");
+    }
+}
