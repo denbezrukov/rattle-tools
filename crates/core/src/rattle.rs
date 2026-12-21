@@ -1,0 +1,567 @@
+//! Structural pass for Rattle. Signatures decide when to read embedded
+//! tokens. A separate body check can walk the same file-relative leaves.
+
+use crate::regions::Introducer;
+use crate::{
+    Diagnostic, DiagnosticCause as Cause, Language, Limits, Region, RegionKind, Span, Token,
+    TokenCursor, TokenKind,
+};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemKind {
+    Function,
+    Struct,
+    Enum,
+    Trait,
+    Impl,
+    Module,
+    Ghost,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Item {
+    pub kind: ItemKind,
+    pub keyword: Span,
+    /// An incomplete header cannot establish trustworthy clause ownership.
+    pub damaged: bool,
+    /// For an impl, the implemented type's name or the impl keyword if unnamed.
+    pub name: Span,
+    /// Braced source including both braces. Absent for declarations without a body.
+    pub body: Option<Span>,
+}
+
+/// An immutable source and its flat syntax records. Offsets never cross revisions.
+#[derive(Debug)]
+pub struct RattleFile<'a> {
+    text: &'a str,
+    tokens: Vec<Token>,
+    items: Vec<Item>,
+    regions: Vec<Region>,
+    opaque: Vec<Range<usize>>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> RattleFile<'a> {
+    pub fn text(&self) -> &'a str {
+        self.text
+    }
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+    pub fn regions(&self) -> &[Region] {
+        &self.regions
+    }
+    /// Token ranges of macro groups whose contents are outside structural checks.
+    pub fn macro_groups(&self) -> &[Range<usize>] {
+        &self.opaque
+    }
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+/// Frame declarations, bodies and embedded AnTT without macro expansion or type checking.
+pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
+    let file = RattleFile {
+        text,
+        tokens: Vec::new(),
+        items: Vec::new(),
+        regions: Vec::new(),
+        opaque: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    Parser {
+        cursor: TokenCursor::new(text, limits),
+        file,
+        blocks: Vec::new(),
+        header: Vec::new(),
+        angle_depth: 0,
+        damaged_header: false,
+        pending: None,
+        location: Location::default(),
+        nesting: limits.max_nesting,
+    }
+    .run()
+}
+
+// Advance once per token, including trivia. Recounting each line prefix
+// from scratch would make a line full of small regions quadratic.
+#[derive(Default)]
+struct Location {
+    line_start: u32,
+    column: u32,
+}
+
+impl Location {
+    fn advance(&mut self, text: &str, token: Token) {
+        let s = token.spelling(text);
+        if let Some(i) = s.rfind(['\r', '\n']) {
+            let suffix = &s[i + 1..];
+            self.line_start = token.span.end() - suffix.len() as u32;
+            self.column = suffix.chars().count() as u32;
+        } else {
+            self.column += s.chars().count() as u32;
+        }
+    }
+}
+
+struct Block {
+    open: Span,
+    item: Option<usize>,
+    /// Nearest enclosing function, including through anonymous blocks.
+    function: Option<Span>,
+    region_start: usize,
+    /// Only the outermost skipped body needs an independent host scan.
+    check_body: bool,
+    host_depth: usize,
+}
+
+struct Parser<'a> {
+    cursor: TokenCursor<'a>,
+    file: RattleFile<'a>,
+    blocks: Vec<Block>,
+    // Significant tokens of the current header, with bracketed groups elided.
+    header: Vec<Token>,
+    angle_depth: usize,
+    damaged_header: bool,
+    // A signature remains pending across any number of clauses.
+    pending: Option<usize>,
+    location: Location,
+    nesting: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn next(&mut self, language: Language) -> Option<Token> {
+        let token = self.cursor.next_token(language)?;
+        self.location.advance(self.file.text, token);
+        self.file.tokens.push(token);
+        Some(token)
+    }
+
+    fn run(mut self) -> RattleFile<'a> {
+        let text = self.file.text;
+        while let Some(t) = self.next(Language::Rattle) {
+            if t.is_trivia() {
+                continue;
+            }
+            match t.kind {
+                TokenKind::Eof => break,
+                TokenKind::Unscanned => {
+                    self.next(Language::Rattle);
+                    break;
+                }
+                _ => {}
+            }
+            match t.spelling(text) {
+                "{" | "[" | "(" if self.is_macro() => {
+                    let start = self.file.tokens.len() - 1;
+                    self.group(t);
+                    self.file.opaque.push(start..self.file.tokens.len());
+                    self.reset_header();
+                }
+                "(" | "["
+                    if self.function().is_none()
+                        || self
+                            .header
+                            .last()
+                            .is_some_and(|prev| prev.spelling(text) == "#") =>
+                {
+                    self.header.push(t);
+                    if let Some(end) = self.group(t) {
+                        self.header.push(end);
+                    }
+                }
+                "{" if self.in_type_argument() => {
+                    // A const generic such as A<{ N }> belongs to the type.
+                    self.group(t);
+                }
+                "{" => self.open(t),
+                "}" => self.close(t),
+                ";" => {
+                    self.declaration();
+                    self.reset_header();
+                    self.pending = None;
+                }
+                "," if self
+                    .pending
+                    .is_some_and(|id| self.file.items[id].kind == ItemKind::Ghost) =>
+                {
+                    self.pending = None;
+                    self.reset_header();
+                }
+                "fn" if self.pending.is_some() => {
+                    self.missing_body();
+                    self.header.push(t);
+                }
+                spelling => {
+                    match spelling {
+                        "<" => self.angle_depth += 1,
+                        ">" => self.angle_depth = self.angle_depth.saturating_sub(1),
+                        ">>" => self.angle_depth = self.angle_depth.saturating_sub(2),
+                        _ => {}
+                    }
+                    self.header.push(t)
+                }
+            }
+        }
+        let refused = self
+            .cursor
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "resource.limit");
+        if !refused {
+            if let Some(block) = self.blocks.first() {
+                self.file
+                    .diagnostics
+                    .push(Cause::UnclosedBrace.at(block.open));
+                self.damage_since(block.region_start);
+            } else if self.file.diagnostics.is_empty() && self.cursor.diagnostics().is_empty() {
+                self.declaration();
+                self.missing_body();
+            }
+        }
+        self.file
+            .diagnostics
+            .extend_from_slice(self.cursor.diagnostics());
+        self.file
+    }
+
+    // Consume balanced arguments, attributes or opaque macro payloads once.
+    // The cursor applies the same token and nesting budget throughout.
+    fn group(&mut self, open: Token) -> Option<Token> {
+        let parent_depth = self.cursor.depth() - 1;
+        let mut depth = 1usize;
+        while let Some(t) = self.next(Language::Rattle) {
+            if t.kind == TokenKind::Eof {
+                self.file
+                    .diagnostics
+                    .push(Cause::UnbalancedGroup.at(open.span));
+                return None;
+            }
+            match t.spelling(self.file.text) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if !self.cursor.finish_group(parent_depth) {
+                            self.damaged_header = true;
+                            self.file
+                                .diagnostics
+                                .push(Cause::UnbalancedGroup.at(open.span));
+                        }
+                        return Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn function(&self) -> Option<Span> {
+        self.blocks.last().and_then(|b| b.function)
+    }
+
+    fn is_macro(&self) -> bool {
+        let text = self.file.text;
+        match self.header.as_slice() {
+            [.., name, bang] if bang.spelling(text) == "!" && name.is_name() => {
+                let qualified = self
+                    .header
+                    .iter()
+                    .rev()
+                    .nth(2)
+                    .is_some_and(|p| matches!(p.spelling(text), "::" | "."));
+                qualified || name.spelling(text) != "prove" || self.function().is_none()
+            }
+            [.., rules, bang, _] => {
+                rules.spelling(text) == "macro_rules" && bang.spelling(text) == "!"
+            }
+            _ => false,
+        }
+    }
+
+    fn reset_header(&mut self) {
+        self.header.clear();
+        self.angle_depth = 0;
+        self.damaged_header = false;
+    }
+
+    fn missing_body(&mut self) {
+        if let Some(id) = self.pending.take() {
+            self.file
+                .diagnostics
+                .push(Cause::ExpectedBody.at(self.file.items[id].name));
+        }
+        self.reset_header();
+    }
+
+    fn in_type_argument(&self) -> bool {
+        self.angle_depth > 0
+            && self
+                .header
+                .last()
+                .is_some_and(|t| matches!(t.spelling(self.file.text), "<" | ","))
+    }
+
+    fn declaration(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        let text = self.file.text;
+        let mut it = self.header.iter().copied().peekable();
+        while let Some(kw) = it.next() {
+            let kind = match kw.spelling(text) {
+                "fn" => ItemKind::Function,
+                "trait" => ItemKind::Trait,
+                "impl" => ItemKind::Impl,
+                "struct" => ItemKind::Struct,
+                "enum" => ItemKind::Enum,
+                "mod" => ItemKind::Module,
+                "ghost" => ItemKind::Ghost,
+                _ => continue,
+            };
+            let name = if kind == ItemKind::Impl {
+                impl_name(text, it.clone()).unwrap_or(kw.span)
+            } else if let Some(name) = it.peek().filter(|t| t.is_name()) {
+                name.span
+            } else if kind == ItemKind::Ghost {
+                kw.span
+            } else {
+                continue;
+            };
+            let mut damaged = self.damaged_header;
+            if kind == ItemKind::Function && !it.skip(1).any(|t| t.spelling(text) == "(") {
+                damaged = true;
+                self.file
+                    .diagnostics
+                    .push(Cause::ExpectedParameters.at(name));
+            }
+            self.pending = Some(self.file.items.len());
+            self.file.items.push(Item {
+                kind,
+                keyword: kw.span,
+                damaged,
+                name,
+                body: None,
+            });
+            break;
+        }
+    }
+
+    fn open(&mut self, open: Token) {
+        self.declaration();
+        let text = self.file.text;
+        if let Some(id) = self.pending {
+            let item = &self.file.items[id];
+            let intro = match item.kind {
+                ItemKind::Function => Introducer::clause(text, &self.header),
+                ItemKind::Ghost => Some(Introducer::new(
+                    RegionKind::Ghost,
+                    item.keyword,
+                    (item.name != item.keyword).then_some(item.name),
+                    false,
+                )),
+                _ => None,
+            };
+            if let Some(intro) = intro {
+                self.guest(open, item.name, intro);
+                self.reset_header();
+                return;
+            }
+        }
+        if let (Some(owner), [.., name, bang]) = (self.function(), self.header.as_slice())
+            && name.spelling(text) == "prove"
+            && bang.spelling(text) == "!"
+        {
+            self.guest(
+                open,
+                owner,
+                Introducer::new(RegionKind::Proof, name.span, None, false),
+            );
+            self.reset_header();
+            return;
+        }
+
+        let item = self.pending.take();
+        let function = item
+            .map(|i| &self.file.items[i])
+            .filter(|item| item.kind == ItemKind::Function)
+            .map(|item| item.name);
+        let parent = self.function();
+        let check_body = parent.is_none() && function.is_some();
+        self.blocks.push(Block {
+            open: open.span,
+            item,
+            function: function.or(parent),
+            region_start: self.file.regions.len(),
+            check_body,
+            host_depth: self.cursor.depth() - 1,
+        });
+        self.reset_header();
+    }
+
+    fn close(&mut self, t: Token) {
+        self.reset_header();
+        self.pending = None;
+        let Some(block) = self.blocks.pop() else {
+            self.file
+                .diagnostics
+                .push(Cause::UnexpectedBrace.at(t.span));
+            return;
+        };
+        if !self.cursor.finish_group(block.host_depth) {
+            self.file
+                .diagnostics
+                .push(Cause::UnbalancedGroup.at(block.open));
+        }
+        let body = &self.file.text[block.open.end() as usize..t.span.end() as usize];
+        if block.check_body && !host_agrees(body, self.nesting) {
+            self.file
+                .diagnostics
+                .push(Cause::BodyBoundary.at(block.open));
+            self.damage_since(block.region_start);
+            return;
+        }
+        if let Some(id) = block.item {
+            self.file.items[id].body = Some(
+                Span::checked(
+                    self.file.text,
+                    block.open.start() as usize,
+                    t.span.end() as usize,
+                )
+                .unwrap(),
+            );
+        }
+    }
+
+    fn damage_since(&mut self, start: usize) {
+        for region in &mut self.file.regions[start..] {
+            region.damaged = true;
+        }
+    }
+
+    fn guest(&mut self, open: Token, owner: Span, intro: Introducer) {
+        let text = self.file.text;
+        let host_depth = self.cursor.depth() - 1;
+        let start = open.span.end();
+        let Location { line_start, column } = self.location;
+        let first = self.file.tokens.len();
+        let before = self.cursor.diagnostics().len();
+        let mut depth = 1usize;
+        let mut end = text.len() as u32;
+        let mut closed = false;
+        while let Some(token) = self.next(Language::EmbeddedAntt) {
+            if token.kind == TokenKind::Eof {
+                break;
+            }
+            if token.kind != TokenKind::Punctuation {
+                continue;
+            }
+            match token.spelling(text) {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = token.span.start();
+                        closed = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let balanced = self.cursor.finish_group(host_depth);
+        let interior = Span::checked(text, start as usize, end as usize).unwrap();
+        let body = &text[start as usize..end as usize];
+        let mut damaged = before != self.cursor.diagnostics().len()
+            || self.pending.is_some_and(|id| self.file.items[id].damaged);
+        let cause = if !closed && !damaged {
+            Some(Cause::UnclosedBrace)
+        } else if closed && !balanced {
+            Some(Cause::UnbalancedGuest)
+        } else if body.contains(['\r', '\n']) && !body.starts_with(['\r', '\n']) {
+            Some(Cause::ExpectedLineBreak)
+        } else {
+            None
+        };
+        if let Some(cause) = cause {
+            damaged = true;
+            self.file.diagnostics.push(cause.at(open.span));
+        }
+        self.file.regions.push(Region {
+            kind: intro.kind,
+            keyword: intro.keyword,
+            owner,
+            name: intro.name,
+            starred: intro.starred,
+            interior,
+            line_start,
+            column,
+            damaged,
+            tokens: first..self.file.tokens.len() - 1,
+        });
+    }
+}
+
+fn impl_name(text: &str, tokens: impl Iterator<Item = Token>) -> Option<Span> {
+    let mut args = 0usize;
+    let mut name = None;
+    for t in tokens {
+        match t.spelling(text) {
+            "<" => args += 1,
+            ">" => args = args.saturating_sub(1),
+            ">>" => args = args.saturating_sub(2),
+            "where" => break,
+            _ if args == 0 && t.is_name() => name = Some(t.span),
+            _ => {}
+        }
+    }
+    name
+}
+
+// The outer skip pass checks braces under Rattle rules, even across a
+// prove! or nested clause. In this pass r#" can start inside a word.
+// Restrict the scan to the proposed body so malformed text cannot force
+// repeated searches over the remaining file.
+fn host_agrees(mut tail: &str, limit: usize) -> bool {
+    use crate::tokens::Scan;
+    let mut depth = 1usize;
+    while !tail.is_empty() {
+        let n = match tail.as_bytes()[0] {
+            b'{' => {
+                if depth >= limit {
+                    return false;
+                }
+                depth += 1;
+                1
+            }
+            b'}' => {
+                if depth == 1 {
+                    return tail.len() == 1;
+                }
+                depth -= 1;
+                1
+            }
+            b'/' | b'"' | b'\'' => match crate::rattle_lexer::scan(tail, limit - depth) {
+                Scan::Leaf(_, n) => n,
+                Scan::Damage(Cause::UnterminatedCharacter, _) => 1,
+                _ => return false,
+            },
+            b'r' if matches!(tail.as_bytes().get(1), Some(b'"' | b'#')) => {
+                match crate::rattle_lexer::scan(tail, limit - depth) {
+                    Scan::Leaf(TokenKind::StringLiteral, n) => n,
+                    Scan::Damage(_, _) => return false,
+                    _ => 1,
+                }
+            }
+            _ => tail.chars().next().unwrap().len_utf8(),
+        };
+        tail = &tail[n..];
+    }
+    false
+}

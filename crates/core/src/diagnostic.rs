@@ -21,6 +21,14 @@ pub enum DiagnosticCause {
     UnterminatedString,
     UnterminatedCharacter,
     UnterminatedName,
+    UnclosedBrace,
+    UnexpectedBrace,
+    ExpectedLineBreak,
+    UnbalancedGuest,
+    UnbalancedGroup,
+    BodyBoundary,
+    ExpectedBody,
+    ExpectedParameters,
     TokenLimit,
     NestingLimit,
     SourceTooLarge,
@@ -35,6 +43,26 @@ impl DiagnosticCause {
                 ("syntax.unterminatedCharacter", "Unclosed character literal")
             }
             Self::UnterminatedName => ("syntax.unterminatedName", "Unclosed escaped name"),
+            Self::UnclosedBrace => ("syntax.unclosedBrace", "Expected a closing brace"),
+            Self::UnexpectedBrace => ("syntax.unexpectedBrace", "Unexpected closing brace"),
+            Self::ExpectedLineBreak => (
+                "syntax.expectedLineBreak",
+                "A multiline AnTT region must start with a line break",
+            ),
+            Self::UnbalancedGuest => (
+                "syntax.unbalancedGuest",
+                "Unclosed delimiter in AnTT region",
+            ),
+            Self::UnbalancedGroup => ("syntax.unbalancedGroup", "Unbalanced Rattle delimiters"),
+            Self::BodyBoundary => (
+                "syntax.bodyBoundary",
+                "Rattle and AnTT disagree on the end of this body",
+            ),
+            Self::ExpectedParameters => (
+                "syntax.expectedParameters",
+                "Expected a function parameter list",
+            ),
+            Self::ExpectedBody => ("syntax.expectedBody", "Expected a body or semicolon"),
             Self::TokenLimit => ("resource.limit", "Token limit exceeded"),
             Self::NestingLimit => ("resource.limit", "Nesting limit exceeded"),
             Self::SourceTooLarge => ("resource.limit", "Source exceeds the 32-bit byte range"),

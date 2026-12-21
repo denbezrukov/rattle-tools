@@ -105,6 +105,19 @@ impl<'a> TokenCursor<'a> {
         cursor
     }
 
+    pub(crate) fn depth(&self) -> usize {
+        self.closers.len()
+    }
+
+    // The parser can recover at a known brace even if a nested expression
+    // left a parenthesis open. Do not charge later items for that damage.
+    pub(crate) fn finish_group(&mut self, host_depth: usize) -> bool {
+        let balanced = self.closers.len() == host_depth;
+        self.closers.truncate(host_depth);
+        self.antt = None;
+        balanced
+    }
+
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
