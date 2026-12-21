@@ -4,59 +4,146 @@
 use crate::tokens::{Scan, block_comment, line_comment, quoted};
 use crate::{Language, TokenKind, TokenKind::*};
 
-pub(crate) fn scan(
-    text: &str,
-    previous: Option<(char, TokenKind)>,
-    language: Language,
-    nesting: usize,
-) -> Scan {
-    if text.starts_with("{-") {
-        return block_comment(text, b"{-", b"-}", nesting);
-    }
-    // In the host, » ends a word only when it closed an escaped name.
-    // A stray » leaves the scanner in a word, even if -- or b' follows.
-    let gap = match previous {
-        None => true,
-        Some(('»', kind)) if language == Language::EmbeddedAntt => kind == EscapedName,
-        Some((c, _)) => ends_word(c) && c != '«',
-    };
-    if gap && text.starts_with("--") {
-        return line_comment(text);
-    }
-    if text.starts_with('"') {
-        return quoted(text, 1, StringLiteral, true);
-    }
-    if text.starts_with('«') {
-        return quoted(text, '«'.len_utf8(), EscapedName, true);
-    }
-    if let Some(len) = byte_len(text, language) {
-        let can_start = match previous {
-            Some(('.' | '«', _)) => false,
-            Some((c, _)) if language == Language::Antt => boundary(c),
-            _ => gap,
-        };
-        if can_start {
-            return Scan::Leaf(Byte, len);
+// Only lexical context lives here. The common cursor still owns all limits
+// and counts the individual braces, including the braces in hole markers.
+#[derive(Default)]
+pub(crate) struct Context {
+    holes: usize,
+    fields: usize,
+    after_use: bool,
+    pending: Option<MarkerEnd>,
+}
+
+// Keep the host's brace positions visible even for two-character markers.
+enum MarkerEnd {
+    Bang,
+    Brace,
+}
+
+impl Context {
+    pub(crate) fn scan(
+        &mut self,
+        before: &str,
+        text: &str,
+        previous: Option<TokenKind>,
+        language: Language,
+        nesting: usize,
+    ) -> Scan {
+        if let Some(end) = self.pending.take() {
+            return match end {
+                MarkerEnd::Bang => Scan::Leaf(Punctuation, 1),
+                MarkerEnd::Brace => Scan::HoleBrace,
+            };
         }
+        if text.starts_with("{-") {
+            return block_comment(text, b"{-", b"-}", nesting);
+        }
+        let first = text.chars().next().unwrap();
+        if first.is_ascii_whitespace() {
+            return Scan::Leaf(
+                Whitespace,
+                text.bytes().take_while(u8::is_ascii_whitespace).count(),
+            );
+        }
+        let previous = before.chars().next_back().zip(previous);
+        // In the host, » ends a word only when it closed an escaped name.
+        // A stray » leaves the scanner in a word, even if -- or b' follows.
+        let gap = match previous {
+            None => true,
+            Some(('»', kind)) if language == Language::EmbeddedAntt => kind == EscapedName,
+            Some((c, _)) => ends_word(c) && c != '«',
+        };
+        if gap && text.starts_with("--") {
+            return line_comment(text);
+        }
+        // A single dot can introduce a projection. Two dots are the rest token.
+        let after_dot = before.ends_with('.') && !before.ends_with("..");
+        if let Some(marker) = self.hole_marker(text, after_dot) {
+            return marker;
+        }
+        if text.starts_with('"') {
+            return quoted(text, 1, StringLiteral, true);
+        }
+        if text.starts_with('«') {
+            return quoted(text, '«'.len_utf8(), EscapedName, true);
+        }
+        if let Some(len) = byte_len(text, language) {
+            let can_start = match previous {
+                Some(('.' | '«', _)) => false,
+                Some((c, _)) if language == Language::Antt => boundary(c),
+                _ => gap,
+            };
+            if can_start {
+                return Scan::Leaf(Byte, len);
+            }
+        }
+
+        self.word_or_delimiter(text, first, after_dot)
     }
 
-    let first = text.chars().next().unwrap();
-    if first.is_ascii_whitespace() {
-        return Scan::Leaf(
-            Whitespace,
-            text.bytes().take_while(u8::is_ascii_whitespace).count(),
-        );
-    }
-    let end = text.find(boundary).unwrap_or(text.len());
-    if end == 0 {
-        let kind = if ends_word(first) {
-            Punctuation
-        } else {
-            Unknown
+    fn word_or_delimiter(&mut self, text: &str, first: char, after_dot: bool) -> Scan {
+        let mut end = text.find(boundary).unwrap_or(text.len());
+        if end == 0 {
+            let kind = if ends_word(first) {
+                Punctuation
+            } else {
+                Unknown
+            };
+            return Scan::Leaf(kind, first.len_utf8());
+        }
+        // Leave the closing ! for the next scan even when it touches a
+        // word. In particular, ]!} ends a list as well as a hole.
+        if self.holes > 0
+            && self.fields == 0
+            && end > 1
+            && text[..end].ends_with('!')
+            && text[end..].starts_with('}')
+        {
+            end -= 1;
+        }
+        let word = &text[..end];
+        let dotted = self.fields == 0 && (after_dot || joins_segment(&text[end..]));
+        self.after_use = word == "use" && !dotted;
+        let kind = match word {
+            // A free-standing bracket affects nesting. The same spelling inside
+            // a name such as M.] or [.x is a segment, just like M.«]».
+            "[" | "]" | ":" | "=" | "|" if !dotted => Punctuation,
+            _ => numeral_or_word(word),
         };
-        return Scan::Leaf(kind, first.len_utf8());
+        Scan::Leaf(kind, end)
     }
-    Scan::Leaf(word_kind(&text[..end]), end)
+
+    // Keep ! separate from adjacent words in {! ... !}. A group's dot and
+    // a field list introduce ordinary braces, so use M.{!} imports a name.
+    fn hole_marker(&mut self, text: &str, after_dot: bool) -> Option<Scan> {
+        let after_use = std::mem::take(&mut self.after_use);
+        if text.starts_with('{') {
+            if self.fields > 0 || after_use {
+                self.fields += 1;
+            } else if !after_dot && text.starts_with("{!") {
+                self.holes += 1;
+                self.pending = Some(MarkerEnd::Bang);
+                return Some(Scan::HoleBrace);
+            }
+        } else if text.starts_with('}') {
+            self.fields = self.fields.saturating_sub(1);
+        } else if self.holes > 0 && self.fields == 0 && !after_dot && text.starts_with("!}") {
+            self.holes -= 1;
+            self.pending = Some(MarkerEnd::Brace);
+            return Some(Scan::Leaf(Punctuation, 1));
+        }
+        None
+    }
+}
+
+fn joins_segment(tail: &str) -> bool {
+    tail.strip_prefix('.').is_some_and(|next| {
+        !next.starts_with("--")
+            && next
+                .chars()
+                .next()
+                .is_some_and(|c| c == '«' || !boundary(c))
+    })
 }
 
 // A forbidden scalar breaks a name. It does not create a gap for a line
@@ -76,10 +163,8 @@ fn ends_word(c: char) -> bool {
     )
 }
 
-fn word_kind(word: &str) -> TokenKind {
+fn numeral_or_word(word: &str) -> TokenKind {
     let (radix, digits) = match word.as_bytes() {
-        // Brackets can also be part of a name such as [[◌]].
-        b"[" | b"]" | b":" | b"=" | b"|" => return Punctuation,
         [b'0', b'x' | b'X', ..] => (16, &word[2..]),
         [b'0', b'o' | b'O', ..] => (8, &word[2..]),
         [b'0', b'b' | b'B', ..] => (2, &word[2..]),

@@ -77,8 +77,9 @@ pub struct TokenCursor<'a> {
     text: &'a str,
     at: usize,
     previous: Option<TokenKind>,
+    antt: Option<antt_lexer::Context>,
     limits: Limits,
-    closers: Vec<char>,
+    closers: Vec<Closer>,
     diagnostics: Vec<Diagnostic>,
     finished: bool,
 }
@@ -89,6 +90,7 @@ impl<'a> TokenCursor<'a> {
             text,
             at: 0,
             previous: None,
+            antt: None,
             limits,
             closers: Vec::new(),
             diagnostics: Vec::new(),
@@ -130,14 +132,23 @@ impl<'a> TokenCursor<'a> {
 
         let available = self.limits.max_nesting - self.closers.len();
         let scanned = match language {
-            Language::Rattle => rattle_lexer::scan(rest, available),
-            Language::Antt | Language::EmbeddedAntt => {
-                let previous = self.text[..self.at].chars().next_back().zip(self.previous);
-                antt_lexer::scan(rest, previous, language, available)
+            Language::Rattle => {
+                // A later region must not inherit a guest's pending marker.
+                self.antt = None;
+                rattle_lexer::scan(rest, available)
             }
+            Language::Antt | Language::EmbeddedAntt => self.antt.get_or_insert_default().scan(
+                &self.text[..self.at],
+                rest,
+                self.previous,
+                language,
+                available,
+            ),
         };
+        let hole = matches!(scanned, Scan::HoleBrace);
         let (kind, len) = match scanned {
             Scan::Leaf(kind, len) => (kind, len),
+            Scan::HoleBrace => (TokenKind::Punctuation, 1),
             Scan::Damage(cause, len) => {
                 self.diagnostics
                     .push(cause.at(self.span(self.at, self.at + len)));
@@ -149,10 +160,11 @@ impl<'a> TokenCursor<'a> {
         };
         if kind == TokenKind::Punctuation {
             let close = match &rest[..len] {
-                "(" => Some(')'),
-                "[" => Some(']'),
-                "{" => Some('}'),
-                "⦃" => Some('⦄'),
+                "(" => Some(Closer::Char(')')),
+                "[" => Some(Closer::Char(']')),
+                "{" if hole => Some(Closer::Hole),
+                "{" => Some(Closer::Char('}')),
+                "⦃" => Some(Closer::Char('⦄')),
                 _ => None,
             };
             if let Some(close) = close {
@@ -160,7 +172,10 @@ impl<'a> TokenCursor<'a> {
                     return Some(self.refuse(Cause::NestingLimit, self.at));
                 }
                 self.closers.push(close);
-            } else if self.closers.last().is_some_and(|&c| rest.starts_with(c)) {
+            } else if self.closers.last().is_some_and(|closer| match closer {
+                Closer::Char(c) => !hole && rest.starts_with(*c),
+                Closer::Hole => hole && rest.starts_with('}'),
+            }) {
                 self.closers.pop();
             }
         }
@@ -187,9 +202,17 @@ impl<'a> TokenCursor<'a> {
     }
 }
 
+// A plain } cannot release the budget held by an unfinished {! ... !}.
+enum Closer {
+    Char(char),
+    Hole,
+}
+
 /// All lengths and offsets here are relative to the remaining text.
 pub(crate) enum Scan {
     Leaf(TokenKind, usize),
+    /// One visible brace in an AnTT hole marker.
+    HoleBrace,
     Damage(Cause, usize),
     TooDeep(usize),
 }

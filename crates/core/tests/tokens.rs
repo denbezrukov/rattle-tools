@@ -350,6 +350,211 @@ fn invalid_separators_are_not_host_gaps() {
 }
 
 #[test]
+fn dotted_antt_brackets_are_name_segments() {
+    for mode in [Antt, EmbeddedAntt] {
+        for text in ["M.[", "M.]", "(M).[", "[.x", "].«in»", "M.[.x", "«M».]"] {
+            let tokens = pieces(mode, text);
+            assert!(
+                tokens
+                    .iter()
+                    .any(|&(kind, s)| kind == Word && matches!(s, "[" | "]")),
+                "{text:?}"
+            );
+            assert!(tokens.contains(&(Punctuation, ".")));
+        }
+        for text in [
+            "[", "M. [", "M.{-x-}[", "[. {-x-}", "[.--x", "..[", "[..", "[.{}",
+        ] {
+            assert!(pieces(mode, text).contains(&(Punctuation, "[")), "{text:?}");
+        }
+        let limits = Limits {
+            max_tokens: 32,
+            max_nesting: 1,
+        };
+        for text in ["M.[ (x)", "(M).[ (x)", "[.x (y)", "M.«[» (x)"] {
+            let out = lex(mode, text, limits);
+            assert_lossless(text, &out.tokens);
+            assert!(out.diagnostics.is_empty(), "{text:?}");
+        }
+        for text in ["[ M.], [ x ] ]", "[ M.«]», [ x ] ]", "[ ].x, [ x ] ]"] {
+            let out = lex(mode, text, limits);
+            assert_lossless(text, &out.tokens);
+            assert_eq!(out.diagnostics.len(), 1, "{text:?}");
+            assert_eq!(out.diagnostics[0].cause, Cause::NestingLimit);
+            assert_eq!(
+                out.diagnostics[0].span.start() as usize,
+                text.rfind('[').unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn tight_antt_holes_preserve_brackets_and_host_braces() {
+    for mode in [Antt, EmbeddedAntt] {
+        for text in ["{![ x ]!}", "{! [ x ] !}", "{![ x ] !}", "{! [ x ]!}"] {
+            assert_eq!(
+                pieces(mode, text),
+                [
+                    (Punctuation, "{"),
+                    (Punctuation, "!"),
+                    (Punctuation, "["),
+                    (Word, "x"),
+                    (Punctuation, "]"),
+                    (Punctuation, "!"),
+                    (Punctuation, "}"),
+                ]
+            );
+            let out = lex(
+                mode,
+                text,
+                Limits {
+                    max_tokens: 32,
+                    max_nesting: 1,
+                },
+            );
+            assert_lossless(text, &out.tokens);
+            assert_eq!(out.diagnostics.len(), 1);
+            assert_eq!(out.diagnostics[0].cause, Cause::NestingLimit);
+            assert_eq!(
+                out.diagnostics[0].span.start() as usize,
+                text.find('[').unwrap()
+            );
+            let followed = format!("{text} (x)");
+            let exact = lex(
+                mode,
+                &followed,
+                Limits {
+                    max_tokens: 32,
+                    max_nesting: 2,
+                },
+            );
+            assert_lossless(&followed, &exact.tokens);
+            assert!(exact.diagnostics.is_empty());
+        }
+        let nested = pieces(mode, "{!{!a!}b!}");
+        assert_eq!(
+            nested.iter().filter(|&&t| t == (Punctuation, "!")).count(),
+            4
+        );
+        assert!(nested.contains(&(Word, "a")) && nested.contains(&(Word, "b")));
+        for text in [
+            "use M.{!}",
+            "open r use {!}",
+            "open r use {- x -} {!}",
+            "open r use { {!} }",
+        ] {
+            assert!(pieces(mode, text).contains(&(Word, "!")), "{text:?}");
+        }
+        assert_eq!(pieces(mode, "x!}"), [(Word, "x!"), (Punctuation, "}")]);
+    }
+}
+
+#[test]
+fn hole_markers_respect_cursor_and_token_boundaries() {
+    let text = "{{!x!}}";
+    let mut cursor = TokenCursor::new(
+        text,
+        Limits {
+            max_tokens: 7,
+            max_nesting: 2,
+        },
+    );
+    for (offset, ch) in text.char_indices() {
+        let mode = if (1..6).contains(&offset) {
+            EmbeddedAntt
+        } else {
+            Rattle
+        };
+        let t = cursor.next_token(mode).unwrap();
+        assert_eq!(t.span.start() as usize, offset);
+        assert_eq!(slice(text, t.span), ch.to_string());
+        assert_eq!(t.kind, if ch == 'x' { Word } else { Punctuation });
+    }
+    assert_eq!(cursor.next_token(Rattle).unwrap().kind, Eof);
+    assert!(cursor.next_token(Rattle).is_none());
+    assert!(cursor.diagnostics().is_empty());
+
+    // Refuse between the two pieces of either marker without emitting
+    // a pending piece a second time.
+    for max_tokens in [1, 4] {
+        let out = lex(
+            Antt,
+            "{!x!}",
+            Limits {
+                max_tokens,
+                max_nesting: 1,
+            },
+        );
+        assert_lossless("{!x!}", &out.tokens);
+        assert_eq!(out.tokens[max_tokens].kind, Unscanned);
+        assert_eq!(out.tokens[max_tokens].span.start() as usize, max_tokens);
+        assert_eq!(out.diagnostics.len(), 1);
+        assert_eq!(out.diagnostics[0].cause, Cause::TokenLimit);
+    }
+}
+
+#[test]
+fn mismatched_hole_closers_do_not_release_nesting() {
+    for mode in [Antt, EmbeddedAntt] {
+        for (text, depth) in [("{! x } (y)", 1), ("{!} (y)", 1), ("{! { x !} (y)", 2)] {
+            let out = lex(
+                mode,
+                text,
+                Limits {
+                    max_tokens: 32,
+                    max_nesting: depth,
+                },
+            );
+            assert_lossless(text, &out.tokens);
+            assert_eq!(out.diagnostics.len(), 1, "{text:?}");
+            assert_eq!(out.diagnostics[0].cause, Cause::NestingLimit);
+            assert_eq!(
+                out.diagnostics[0].span.start() as usize,
+                text.find('(').unwrap()
+            );
+        }
+        for text in [
+            "{!!} (y)",
+            "{! x !} (y)",
+            "use M.{!} (y)",
+            "open r use {!} (y)",
+        ] {
+            let out = lex(
+                mode,
+                text,
+                Limits {
+                    max_tokens: 32,
+                    max_nesting: 1,
+                },
+            );
+            assert_lossless(text, &out.tokens);
+            assert!(out.diagnostics.is_empty(), "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn antt_nesting_tracks_real_openers_across_repetitions() {
+    let deep = format!("{}x {}", "[ M.], ".repeat(300), "] ".repeat(300));
+    for mode in [Antt, EmbeddedAntt] {
+        for flat in ["M.[ ", "{![ x ]!} ", "{! [ x ]!} "] {
+            assert!(
+                scan(mode, &flat.repeat(300)).diagnostics.is_empty(),
+                "{flat:?}"
+            );
+        }
+        let out = scan(mode, &deep);
+        assert_eq!(out.diagnostics.len(), 1);
+        assert_eq!(out.diagnostics[0].cause, Cause::NestingLimit);
+        assert_eq!(
+            out.diagnostics[0].span.start() as usize,
+            Limits::default().max_nesting * "[ M.], ".len()
+        );
+    }
+}
+
+#[test]
 fn antt_comment_separators() {
     for language in [Antt, EmbeddedAntt] {
         for prefix in ["\t", "\r", "x", " \t"] {
