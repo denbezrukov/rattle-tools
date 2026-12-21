@@ -732,3 +732,34 @@ fn contextual_callees_in_a_closure_do_not_hide_proof_arguments() {
         }
     }
 }
+
+#[test]
+fn leading_pattern_bars_do_not_hide_guards_or_initializers() {
+    for pattern in [
+        "| Some(x)",
+        "| A { x }",
+        "| A { x } | B(x)",
+        "Some(| A(x))",
+        "Some((a, | B(x)))",
+        "[| A { x }]",
+    ] {
+        for (expr, kind) in [
+            ("q(x, { prove! { specs.x }; true })", RegionKind::Proof),
+            ("q(|| ensures { specs.x } { true })", RegionKind::Ensures),
+        ] {
+            let text = format!("fn f() {{ match v {{ {pattern} if {expr} => x, _ => 0 }} }}");
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, kind);
+            assert_eq!(part(&text, file.regions()[0].owner), "f");
+        }
+    }
+    for (head, end) in [
+        ("let (| A(x), y) =", ";"),
+        ("if let [| A(x)] =", "{}"),
+        ("for (| A(x),) in", "{}"),
+    ] {
+        let text = format!("fn f() {{ {head} q({{ prove! {{ specs.x }}; v }}) {end} }}");
+        assert_eq!(clean(&text).regions().len(), 1, "{text}");
+    }
+}

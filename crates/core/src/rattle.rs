@@ -339,8 +339,10 @@ impl<'a> Parser<'a> {
         let prev = previous.map(|t| t.spelling(text));
         match self.declaration_kind {
             Some(ClosureParameters) => {
-                if word == "=>" {
-                    // A leading | can also start a match arm pattern.
+                if matches!(word, "if" | "=>" | ")" | "]") {
+                    // A leading | can also start a pattern. A guard, arrow
+                    // or enclosing group's end rules out a parameter list.
+                    // Groups opened inside the list are consumed whole.
                     self.declaration_kind = None;
                 } else if word == "|" {
                     self.declaration_kind = Some(AfterParameters);
