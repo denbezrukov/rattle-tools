@@ -835,3 +835,75 @@ fn only_the_functions_own_parameters_establish_ownership() {
         assert_eq!(file.regions().len(), 1, "{text}");
     }
 }
+
+#[test]
+fn impl_name_uses_the_implemented_type_outside_generics() {
+    for head in [
+        "<T: Trait> Wrapper<<T as Trait>::Output>",
+        "<T: Trait> Wrapper< <T as Trait>::Output >",
+        "<T: Trait> Wrapper<T::Output>",
+        "<T: Trait> Outer<<T as Trait>::Output> for crate::Wrapper<T>",
+        "<T: Trait<U>=V> Wrapper<T>",
+        "<T: Trait<Inner<U>>=V> Wrapper<T>",
+        "<T> Outer for &mut Wrapper<T> where T: Trait",
+        "Outer for *const Wrapper as Alternate",
+        "Outer for Wrapper as Alternate",
+        "<T> Outer for <T as Trait>::Wrapper",
+    ] {
+        let text = format!("impl {head} {{ fn f() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert_eq!(part(&text, file.items()[0].name), "Wrapper", "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn impl_without_a_type_name_uses_the_keyword_and_keeps_methods() {
+    for ty in [
+        "()",
+        "(u64, u8)",
+        "(T,)",
+        "&mut [u8]",
+        "[T; 10]",
+        "fn(T) -> U",
+        "!",
+    ] {
+        let text = format!("impl<T> Pick for {ty} {{ fn f() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        let item = &file.items()[0];
+        assert_eq!(item.name, item.keyword, "{text}");
+        assert_eq!(part(&text, item.name), "impl");
+        assert!(item.body.is_some());
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn never_type_before_a_body_is_not_a_macro() {
+    let file = clean("impl Other for ! { fn f() ensures { specs.x } {} }");
+    assert_eq!(file.items().len(), 2);
+    assert_eq!(file.regions().len(), 1);
+    assert!(file.macro_groups().is_empty());
+}
+
+#[test]
+fn never_type_behind_a_pointer_or_reference_preserves_the_body() {
+    for ty in [
+        "!",
+        "&!",
+        "&mut !",
+        "&'a mut !",
+        "*const !",
+        "*mut !",
+        "fn() -> !",
+        "[!; 2]",
+    ] {
+        let text = format!("fn f() -> {ty} {{ prove! {{ specs.x }}; loop {{}} }}");
+        let file = clean(&text);
+        assert!(file.items()[0].body.is_some(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        assert!(file.macro_groups().is_empty());
+    }
+}

@@ -224,12 +224,9 @@ impl<'a> Parser<'a> {
                     self.reset_header();
                 }
                 spelling => {
-                    match spelling {
-                        "<" if self.starts_type_arguments() => self.angle_depth += 1,
-                        "<<" if self.starts_type_arguments() => self.angle_depth += 2,
-                        ">" | ">=" => self.angle_depth = self.angle_depth.saturating_sub(1),
-                        ">>" | ">>=" => self.angle_depth = self.angle_depth.saturating_sub(2),
-                        _ => {}
+                    let change = angle_change(spelling);
+                    if change < 0 || (change > 0 && self.starts_type_arguments()) {
+                        self.angle_depth = self.angle_depth.saturating_add_signed(change);
                     }
                     self.header.push(t)
                 }
@@ -311,9 +308,10 @@ impl<'a> Parser<'a> {
                 qualified
                     || match name.spelling(text) {
                         "prove" => self.in_signature(),
-                        "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else" => {
-                            false
-                        }
+                        // A bang can also be negation or the never type,
+                        // including after a borrow, pointer or impl's 'for'.
+                        "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else"
+                        | "for" | "mut" | "const" | "as" | "impl" => false,
                         _ => true,
                     }
             }
@@ -746,6 +744,18 @@ impl<'a> Parser<'a> {
     }
 }
 
+// Generic syntax can split a joint punctuation token, including a
+// closing angle joined to the assignment of a default argument.
+fn angle_change(word: &str) -> isize {
+    match word {
+        "<" => 1,
+        "<<" => 2,
+        ">" | ">=" => -1,
+        ">>" | ">>=" => -2,
+        _ => 0,
+    }
+}
+
 // The header retains only the delimiters of parenthesized groups.
 // A tuple result or Fn() bound cannot supply the function's parameters.
 fn has_parameters(text: &str, after_name: impl Iterator<Item = Token>) -> bool {
@@ -753,18 +763,16 @@ fn has_parameters(text: &str, after_name: impl Iterator<Item = Token>) -> bool {
     if words.next_if_eq(&"<").is_some() {
         let mut depth = 1usize;
         while depth > 0 {
-            match words.next() {
-                None => return false,
-                Some("<") => depth += 1,
-                Some("<<") => depth += 2,
-                Some(">") => depth -= 1,
-                Some(">>") if depth >= 2 => depth -= 2,
-                // The assignment belongs to a default inside the list.
-                Some(">=") if depth > 1 => depth -= 1,
-                Some(">>=") if depth > 2 => depth -= 2,
-                Some(">>" | ">=" | ">>=") => return false,
-                _ => {}
+            let Some(word) = words.next() else {
+                return false;
+            };
+            let Some(next) = depth.checked_add_signed(angle_change(word)) else {
+                return false;
+            };
+            if next == 0 && word.ends_with('=') {
+                return false;
             }
+            depth = next;
         }
     }
     words.next() == Some("(") && words.next() == Some(")")
@@ -773,13 +781,27 @@ fn has_parameters(text: &str, after_name: impl Iterator<Item = Token>) -> bool {
 fn impl_name(text: &str, tokens: impl Iterator<Item = Token>) -> Option<Span> {
     let mut args = 0usize;
     let mut name = None;
+    let mut result_type = false;
     for t in tokens {
-        match t.spelling(text) {
-            "<" => args += 1,
-            ">" => args = args.saturating_sub(1),
-            ">>" => args = args.saturating_sub(2),
-            "where" => break,
-            _ if args == 0 && t.is_name() => name = Some(t.span),
+        let word = t.spelling(text);
+        args = args.saturating_add_signed(angle_change(word));
+        if args != 0 {
+            continue;
+        }
+        match word {
+            // Neither the optional impl alias nor a bound names the target.
+            "where" | "as" => break,
+            "for" => {
+                name = None;
+                result_type = false;
+            }
+            // The type may have no name at all, as in 'impl A for fn() -> B'.
+            "fn" | "->" | "dyn" => {
+                name = None;
+                result_type = true;
+            }
+            "mut" | "const" | "_" | "!" => name = None,
+            _ if !result_type && t.is_name() => name = Some(t.span),
             _ => {}
         }
     }
