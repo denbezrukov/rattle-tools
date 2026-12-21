@@ -175,7 +175,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "(" | "["
-                    if self.function().is_none()
+                    if self.in_signature()
                         || self
                             .header
                             .last()
@@ -192,7 +192,7 @@ impl<'a> Parser<'a> {
                 }
                 "{" => self.open(t),
                 "}" => self.close(t),
-                ")" | "]" if self.function().is_none() => {
+                ")" | "]" if self.in_signature() => {
                     self.damaged_header = true;
                     self.file
                         .diagnostics
@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
                 }
                 spelling => {
                     match spelling {
-                        "<" => self.angle_depth += 1,
+                        "<" if self.starts_type_arguments() => self.angle_depth += 1,
                         ">" => self.angle_depth = self.angle_depth.saturating_sub(1),
                         ">>" => self.angle_depth = self.angle_depth.saturating_sub(2),
                         _ => {}
@@ -296,7 +296,7 @@ impl<'a> Parser<'a> {
                     .is_some_and(|p| matches!(p.spelling(text), "::" | "."));
                 qualified
                     || match name.spelling(text) {
-                        "prove" => self.function().is_none(),
+                        "prove" => self.in_signature(),
                         "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else" => {
                             false
                         }
@@ -364,6 +364,23 @@ impl<'a> Parser<'a> {
                 .push(Cause::ExpectedBody.at(self.file.items[id].name));
         }
         self.reset_header();
+    }
+
+    // A nested function has the same signature grammar as an outer one.
+    // In particular, a semicolon in an array length is not an item terminator.
+    fn in_signature(&self) -> bool {
+        self.function().is_none() || self.named_function
+    }
+
+    fn starts_type_arguments(&self) -> bool {
+        // In expression paths, generic arguments need an explicit ::.
+        // An ordinary comparison cannot turn the next block into a type.
+        self.in_signature()
+            || self.angle_depth != 0
+            || self
+                .header
+                .last()
+                .is_some_and(|t| t.spelling(self.file.text) == "::")
     }
 
     fn in_type_argument(&self) -> bool {

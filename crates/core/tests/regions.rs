@@ -501,3 +501,47 @@ fn result_type_can_borrow_an_opaque_type() {
         }
     }
 }
+
+#[test]
+fn nested_signature_groups_belong_to_the_declaration() {
+    for signature in [
+        "fn g(x: [u8; 3])",
+        "fn g(x: fn([u8; 4]))",
+        "fn g(x: fn() -> [u8; 4]) -> [u8; 3]",
+        "fn g<#[allow(a)] T>(x: [T; 10])",
+        "fn g(x: [u8; { 3 }])",
+        "fn g<T>() where T: Fn([u8; 3])",
+    ] {
+        let text = format!("fn f() {{ {signature} ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert_eq!(part(&text, file.items()[1].body.expect(&text)), "{}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "g");
+    }
+}
+
+#[test]
+fn comparisons_cannot_hide_braced_expressions() {
+    for op in ["<", ">", "==", "<=", "&&", "< b && c <"] {
+        let text = format!("fn f() {{ foo(a {op} b, {{ prove! {{ specs.x }}; true }}); }}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn nested_macro_type_and_proof_use_different_grammars() {
+    let text = "fn outer() { fn g() -> prove!{Ty} ensures { specs.x } { prove!{ ok }; value } }";
+    let file = clean(text);
+    assert_eq!(file.macro_groups().len(), 1);
+    let [clause, proof] = file.regions() else {
+        panic!("{:?}", file.regions())
+    };
+    assert_eq!(clause.kind, RegionKind::Ensures);
+    assert_eq!(proof.kind, RegionKind::Proof);
+    assert_eq!(part(text, proof.owner), "g");
+    assert_eq!(proof.owner, clause.owner);
+}
