@@ -148,7 +148,7 @@ This is a local feasibility result on Linux x86-64. It isolates a possible cause
 3. In a disposable copy, keep host brace tokens around an optional interior node. Capture the inner node and preserve leading trivia. Keep a zero-length body free of spurious captures. All 100 nonempty shapes and both target ranges then matched.
 4. Compare the candidate with the framing rules adapted from [Rattle's scanner](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/syntax/src/antt_text.rt#L65-L106). Combine triples of 46 text fragments with five suffixes. Exclude 258,397 generated candidates whose intended endpoint the reference did not establish, then deduplicate the retained interiors. The first run failed on three of the 213,142 distinct interiors in both cold and incremental parsing. A malformed byte literal had consumed the dot before `b'`. Resuming in word mode for that dotted name fixed all three. Rerunning the selected set produced zero disagreements and zero wrong endpoints. This compares lexical boundaries only. It cannot establish validity of AnTT terms or recovery on the excluded inputs.
 5. The final candidate passed 151 of the original 152 tree expectations. One tree now had four `antt_content` children under their respective `antt_block` nodes. Changing only those four expectations in the disposable copy produced 152 passes. The highlight, injection and tag queries ran on Base. The changed tree still needs review. No upstream expectation changed here.
-6. Feed the corrected host ranges into the actual [AnTT guest grammar](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/editors/tree-sitter/grammar.js#L227-L250) via `ts_parser_set_included_ranges` over the full file. All 11 regions on Base parsed without tree errors. In 100 edited files, both guest `.larger` projections matched the expected file offsets. The guest projection includes the dot. The member selected for navigation excludes it. This check uses native parsers, without loading Zed or exercising its Wasm or UI.
+6. Feed the corrected host ranges into the actual [AnTT guest grammar](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/editors/tree-sitter/grammar.js#L227-L250) via `ts_parser_set_included_ranges` over the full file. All 11 regions on Base parsed without tree errors. The initial matrix contained Base and 99 edits. After replacing the empty file prefix with `// note` followed by LF, the probe checked that all 100 files differed from Base and from each other. Both guest `.larger` projections matched the expected file offsets. The guest projection includes the dot. The member selected for navigation excludes it. This check uses native parsers, without loading Zed or exercising its Wasm or UI.
 
 ### Recreate the three scanner failures
 
@@ -160,10 +160,18 @@ Use these UTF-8 bytes between `fn f(x: u8) -> u8 ensures {` and `} { x }` withou
 | `62272e62275c2227207d0a` | `[27,38)` |
 | `62272e62277b27207d0a` | `[27,37)` |
 
-For the larger comparison use the following two JSON arrays of fragments and suffixes. Concatenate each ordered triple with each suffix. Wrap the result in braces and append ` { x }` for the framing check. Retain the interior only when the reference closes at the intended brace. Sort unique UTF-8 byte strings lexicographically. Write each length as an unsigned 32-bit little-endian integer followed by the bytes. Both runs used SHA-256 `1c2560ea89950f4257ca16d3bb527505a4171278eb4aa9393acc3f6063b5970f`. Replace the interior of the previous tree in that order for incremental parsing.
+For the larger comparison use the following pair of JSON arrays of fragments and suffixes. Concatenate each ordered triple with each suffix. Wrap the result in braces and append ` { x }` for the framing check. Retain the interior only when the reference closes at the intended brace. Sort unique UTF-8 byte strings lexicographically. Write each length as an unsigned 32-bit little-endian integer followed by the bytes. Both runs used SHA-256 `1c2560ea89950f4257ca16d3bb527505a4171278eb4aa9393acc3f6063b5970f`. Replace the interior of the previous tree in that order for incremental parsing.
 
 ```json
 [[""," ","\t","\r","\n","\r\n","(",")","λ","⦃","⦄","🦀",".","..","@","»","«","«}»","«x»","\"","\"}\"","\\","'","b","b'","b'{","b'}'","b'{'","b'\"'","b'\\\"'","b'\\\\'","b'\\q'","b'\\x11'","--","-- }\n","-","{-","-}","{-{-}-}-}","{","}","!}","{!","{![ x ]!}","specs.","x"],[""," x"," }\n"," \n "," -- }\n"]]
+```
+
+### Recreate the guest matrix
+
+The final guest matrix crosses ten file prefixes with ten prefixes of the second contract expression. Prepend the first to Base. Replace the original `[722,734)` with the second, accounting for the new file prefix. All remaining bytes must match. These arrays are independent of the lexical comparison above.
+
+```json
+[["// note\n","\n","\r\n","// λ 🦀\n","// β\r\n\r\n","/* comment */ ","/* 🦀 */\n","/* λ */ ","// }\n\n\n","// .larger\r\n"],[" result ≡ "," {- } {- { -} -} result ≡ "," λ β. "," b'}' ≡ "," \"}\" ≡ "," «x» ≡ ","\n  result ≡ ","\r\n   result ≡ "," -- }\n  result ≡ "," 🦀 ≡ "]]
 ```
 
 ### Check the fixture
