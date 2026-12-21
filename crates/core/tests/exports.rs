@@ -337,3 +337,83 @@ fn a_qualified_equation_is_not_a_local_definition() {
     assert!(table.exports()[0].equations.is_empty());
     assert!(!table.diagnostics().is_empty());
 }
+
+#[test]
+fn escaped_names_retain_the_lexers_unicode_rules() {
+    for ch in [
+        '\u{ad}',
+        '\u{378}',
+        '\u{5d0}',
+        '\u{200b}',
+        '\u{202e}',
+        '\u{e000}',
+        '\u{2060}',
+        '\u{10fffd}',
+    ] {
+        for name in [format!("lar{ch}ger"), format!("«lar{ch}ger»")] {
+            let table = index(&format!("pub {name} : T"));
+            assert!(
+                table.exports().is_empty()
+                    && !table.is_complete()
+                    && !table.diagnostics().is_empty(),
+                "{name:?} {table:?}"
+            );
+        }
+    }
+    for source in [
+        "pub «let» : T",
+        "pub «0» : T",
+        "pub «αβ» : T",
+        "pub «--literal» : T",
+    ] {
+        let table = index(source);
+        assert!(
+            table.is_complete() && table.exports().len() == 1,
+            "{source} {table:?}"
+        );
+    }
+}
+
+#[test]
+fn a_new_declaration_ends_the_equation_group() {
+    for middle in [
+        "pub pub larger : U",
+        "pub abbrev larger : U",
+        "abbrev axiom pub larger : U",
+        "private : T",
+        "pub other : V",
+        "pub larger :",
+        "pub from X use larger",
+    ] {
+        let s = format!("pub larger : T\n{middle}\nlarger x = x");
+        let table = index(&s);
+        assert_eq!(spelling(&s, table.exports()[0].name), "larger");
+        assert!(table.exports()[0].equations.is_empty(), "{s} {table:?}");
+    }
+    let table = index("pub larger : T\nunfolding g\nlarger x = g x\n-- comment\nlarger y = y");
+    assert_eq!(table.exports()[0].equations.len(), 2);
+    let axiom = index("axiom pub f : T\nf = y");
+    assert!(axiom.exports()[0].equations.is_empty());
+}
+
+#[test]
+fn damaged_header_tokens_never_define_a_member() {
+    for s in [
+        "pub f : @",
+        "pub f : T @",
+        "pub f : »",
+        "pub f : X → (A @ T)",
+        "pub f : «\u{200b}X»",
+        "pub f : «_»",
+        "pub f : T@1",
+    ] {
+        let table = index(s);
+        assert!(
+            table.exports().is_empty() && !table.is_complete() && !table.diagnostics().is_empty(),
+            "{s:?} {table:?}"
+        );
+    }
+    let table = index("pub f : {- @ » -} T\nf = \"@ »\"");
+    assert!(table.is_complete() && table.exports().len() == 1);
+    assert_eq!(table.diagnostics(), []);
+}

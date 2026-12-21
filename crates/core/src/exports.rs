@@ -1,6 +1,6 @@
 use crate::antt::{Part, declarations};
 use crate::{Diagnostic, DiagnosticCause as Cause, Limits, Span, TokenKind};
-use std::collections::HashMap;
+use crate::{Language, TokenCursor};
 
 /// One public signature and the heads of its following equations.
 /// Competing signatures deliberately have separate records.
@@ -40,11 +40,17 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         diagnostics: Vec::new(),
         complete: true,
     };
-    let mut latest: HashMap<&str, usize> = HashMap::new();
+    // Only the current signature can own a clause. A failed parse
+    // of the next declaration must still end that association.
+    let mut active: Option<(&str, usize)> = None;
     let lex = declarations(text, limits, |parts, problem| {
-        let damaged = parts
-            .iter()
-            .any(|p| matches!(p.kind, TokenKind::Damaged | TokenKind::Unknown));
+        let previous = active.take();
+        let damaged = parts.iter().any(|p| match p.kind {
+            TokenKind::Damaged | TokenKind::Unknown => true,
+            TokenKind::Punctuation => matches!(p.text, "@" | "»"),
+            TokenKind::EscapedName => !is_name(*p),
+            _ => false,
+        });
         let malformed = problem.is_some();
         if let Some(issue) = problem {
             index.complete = false;
@@ -63,6 +69,18 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         let equation = divider.filter(|&i| tail[i].text == "=");
         let signature = divider.filter(|&i| tail[i].text == ":");
         let public = marks.iter().any(|p| p.text == "pub");
+
+        if name.text == "unfolding"
+            && marks.is_empty()
+            && divider.is_none()
+            && !malformed
+            && !damaged
+            && !tail.is_empty()
+            && !tail.iter().any(|p| p.text == "pub")
+        {
+            active = previous;
+            return;
+        }
 
         let import = name.text == "from" && divider.is_none() || matches!(name.text, "use" | "mod");
         if import
@@ -107,13 +125,18 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         if marks.is_empty()
             && let Some(i) = equation
         {
-            if let Some(&id) = latest.get(key) {
+            if let Some((owner, id)) = previous
+                && owner == key
+            {
                 index.exports[id].equations.push(name.span);
+                active = previous;
             }
             if tail.iter().any(|p| p.depth == 0 && p.text == "pub") {
                 return index.reject(Cause::InvalidDeclaration, name.span);
             }
-            if i + 1 == tail.len() || tail.iter().any(|p| p.kind == TokenKind::Unknown) {
+            if i + 1 == tail.len()
+                || (damaged && !tail.iter().any(|p| p.kind == TokenKind::Damaged))
+            {
                 index
                     .diagnostics
                     .push(Cause::InvalidEquation.at(tail[i].span));
@@ -121,9 +144,6 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
             return;
         }
 
-        // Even a private or incomplete new signature ends the previous
-        // equation group for this spelling.
-        latest.remove(key);
         let Some(i) = signature else {
             return index.reject(Cause::InvalidDeclaration, name.span);
         };
@@ -131,7 +151,9 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
             return index.reject(Cause::InvalidDeclaration, name.span);
         }
         if public {
-            latest.insert(key, index.exports.len());
+            if !marks.iter().any(|p| p.text == "axiom") {
+                active = Some((key, index.exports.len()));
+            }
             index.exports.push(Export {
                 name: name.span,
                 equations: Vec::new(),
@@ -161,11 +183,23 @@ pub(crate) fn unescape(s: &str) -> &str {
 fn is_name(p: Part<'_>) -> bool {
     if p.kind == TokenKind::EscapedName {
         let word = unescape(p.text);
-        return !matches!(word, "" | "_" | "deriving")
-            && !word.starts_with('?')
-            && !word.contains(|c: char| {
-                c.is_control() || c.is_whitespace() || "(){}⦃⦄.;,@\"«»◌".contains(c)
-            });
+        if matches!(word, "" | "_" | "deriving") || word.starts_with('?') || word.contains('◌') {
+            return false;
+        }
+        // A leading ordinary letter lets escaped keywords, numerals and
+        // comment markers use the lexer's exact word-boundary and Unicode
+        // rules without interpreting the inner spelling as a standalone token.
+        let probe = format!("x{word}");
+        let mut cursor = TokenCursor::new(
+            &probe,
+            Limits {
+                max_tokens: 1,
+                max_nesting: 0,
+            },
+        );
+        return cursor
+            .next_token(Language::Antt)
+            .is_some_and(|t| t.kind == TokenKind::Word && t.span.end() as usize == probe.len());
     }
     p.kind == TokenKind::Word
         && !p.text.starts_with('?')
