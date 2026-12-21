@@ -200,6 +200,7 @@ fn before_newline(text: &str, lf: usize) -> usize {
     lf - usize::from(text.as_bytes()[..lf].ends_with(b"\r"))
 }
 
+#[inline]
 pub(crate) fn line_comment(text: &str) -> Scan {
     let end = text
         .find('\n')

@@ -193,6 +193,28 @@ fn rattle_boundaries() {
 }
 
 #[test]
+fn rattle_punctuation_uses_the_longest_match() {
+    for spelling in [
+        "<<=", ">>=", "..=", "<=", ">=", "==", "!=", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+        "^=", "->", "=>", "&&", "||", "::", "(", ")", "[", "]", "{", "}", ",", ";", "?", "#", "@",
+    ] {
+        for end in 1..=spelling.len() {
+            let prefix = &spelling[..end];
+            assert_eq!(pieces(Rattle, prefix), [(Punctuation, prefix)]);
+        }
+    }
+    assert_eq!(
+        pieces(Rattle, ">>==..=>"),
+        [
+            (Punctuation, ">>="),
+            (Punctuation, "="),
+            (Punctuation, "..="),
+            (Punctuation, ">")
+        ]
+    );
+}
+
+#[test]
 fn rattle_charges_once_per_non_ascii_run() {
     let text = "β🦀 end";
     let out = lex(

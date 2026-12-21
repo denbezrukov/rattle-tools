@@ -1,8 +1,10 @@
-//! Rattle framing, including the host scan used to skip a body.
+//! Ordinary Rattle tokens. The host can also start a raw string inside a
+//! word when skipping a body, so that scan needs its own framing rules.
 
 use crate::tokens::{Scan, block_comment, line_comment, quoted};
 use crate::{DiagnosticCause as Cause, TokenKind::*};
 
+#[inline]
 pub(crate) fn scan(text: &str, nesting: usize) -> Scan {
     let bytes = text.as_bytes();
     match bytes {
@@ -117,14 +119,17 @@ fn raw_string(text: &str) -> Option<Scan> {
 fn punctuation(bytes: &[u8]) -> Scan {
     let len = match bytes {
         [b'<', b'<', b'=', ..] | [b'>', b'>', b'=', ..] | [b'.', b'.', b'=', ..] => 3,
+        [b'-' | b'=', b'>', ..] => 2,
+        [a, b, ..] if a == b && matches!(a, b'<' | b'>' | b'&' | b'|' | b':' | b'.') => 2,
         [
             b'<' | b'>' | b'=' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^',
-            b'=',
+            rest @ ..,
+        ] => 1 + usize::from(rest.starts_with(b"=")),
+        [
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';' | b'.' | b'?' | b'#'
+            | b'@',
             ..,
-        ]
-        | [b'-' | b'=', b'>', ..] => 2,
-        [a, b, ..] if a == b && b"<>&|:.".contains(a) => 2,
-        [c, ..] if b"+-*/%&|^<>=!()[]{},:;.?#@".contains(c) => 1,
+        ] => 1,
         // Keep unknown ASCII single. The host charges one token per maximal
         // non-ASCII run, which necessarily ends at a UTF-8 boundary.
         _ => {
