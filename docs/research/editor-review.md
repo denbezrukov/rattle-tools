@@ -27,7 +27,7 @@ Follow the [pinned fixture](../superpowers/plans/2026-12-20-live-contract-naviga
 | 015 | 06 | Should a signature and equation form a single export? | Choose `[161,167)` as the primary range. Exclude the equation head at `[190,196)` from duplicate suggestions. |
 | 016 | 06 | Can a broken equation leave the header useful? | Retain a trustworthy header. Damage to a possible export header blocks a definitive absence. |
 | 017 | 06 | Should two competing signatures be ambiguous? | Return ambiguity. Treat three ordinary imports and private declarations as insufficient evidence for a public member. |
-| 018 | 07 | Can a caret and a token lookup at the same byte differ? | On Dot offer one insertion at 740. A definition lookup on the closing brace yields no member. |
+| 018 | 07–08 | Can a caret and a token lookup at the same byte differ? | On Dot offer one insertion at 740. A definition lookup on the closing brace yields no member. |
 | 019 | 07 | Should matches require a real contract site? | Track qualifier, dot and member separately. Include decoys in comments, strings and unrelated bodies and exclude them from results. |
 | 020 | 08 | Can the spelling change without rewriting the algorithm? | Rename both sides to `greater`. Require both adjusted jumps to `[161,168)` and exactly one new suggestion. |
 
@@ -44,13 +44,13 @@ Use [tasks 09–15](../superpowers/plans/2026-12-20-live-contract-navigation.md#
 | 025 | 10 | Should identical JSON survive repeated runs? | Compare the entire output twice. Require schema 1, pair scope, stable order, coverage and clean stdout. |
 | 026 | 11 | Can two windows have different answers on the same paths? | Open one changed and one original provider. The unchanged window retains the two jumps. |
 | 027 | 11 | Should close win over a late watcher? | Drop the overlay and reread the file immediately. Repeat with a deleted provider and expect incomplete coverage. |
-| 028 | 11 | Does identical text at a later version still matter? | Allow reuse of analysis while updating the publication stamp. Reject a result for the old version. |
+| 028 | 11–12 | Does identical text at a later version still matter? | Allow reuse of analysis while updating the publication stamp. Reject a result for the old version. |
 | 029 | 12 | Can a provider move without changing its exported name? | Insert the note at 150. Expect `[169,175)` and no old destination even if resolution is reused. |
 | 030 | 12 | Can a caller move without changing wire coordinates? | Insert 21 bytes at 630. Require the site at `[761,767)` and the same wire start (25, 29). |
 | 031 | 12 | Should reopening at version 1 invalidate older work? | Finish the previous worker last. Reject it by session and open generation, including after undo. |
 | 032 | 13 | Should packet length count bytes? | Split a multibyte payload across reads, concatenate the next frame and require one coherent reply per request. |
 | 033 | 13 | Should unsupported roots stop startup? | Check missing and multiple roots, a valid local path with spaces and an unrelated URI. Count unauthorized reads. |
-| 034 | 13 | Can a client send version zero? | Set `didOpen.textDocument.version` to 0. Increase it on full changes. Close and reopen at version 0 with a fresh open generation. Reject the old answer. |
+| 034 | 13–14 | Can a client send version zero? | Set `didOpen.textDocument.version` to 0. Increase it on full changes. Close and reopen at version 0 with a fresh open generation. Reject the old answer. |
 | 035 | 14 | Should a missing provider and a removed export look different? | Warn once per incomplete interval. Only Remove gives two `spec.missingMember` errors on Base. |
 | 036 | 14 | Should undo send an empty diagnostic array? | Observe both exact ranges disappear on the unchanged caller. Repeat for genuine close and after connection recovery. |
 | 037 | 14 | Should canceled requests and superseded requests be distinguishable? | Test them separately. Expect one `RequestCancelled` or `ContentModified` response and no late stale notifications. |
