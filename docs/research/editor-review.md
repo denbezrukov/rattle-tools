@@ -50,7 +50,7 @@ Use [tasks 09–15](../superpowers/plans/2026-12-20-live-contract-navigation.md#
 | 031 | 12 | Should reopening at version 1 invalidate older work? | Finish the previous worker last. Reject it by session and open generation, including after undo. |
 | 032 | 13 | Should packet length count bytes? | Split a multibyte payload across reads, concatenate the next frame and require one coherent reply per request. |
 | 033 | 13 | Should unsupported roots stop startup? | Check missing and multiple roots, a valid local path with spaces and an unrelated URI. Count unauthorized reads. |
-| 034 | 13 | Can a client send version zero? | Start the generation at zero, accept increasing full changes, and restart on a new connection without reusing stale requests. |
+| 034 | 13 | Can a client send version zero? | Set `didOpen.textDocument.version` to 0. Increase it on full changes. Close and reopen at version 0 with a fresh open generation. Reject the old answer. |
 | 035 | 14 | Should a missing provider and a removed export look different? | Warn once per incomplete interval. Only Remove gives two `spec.missingMember` errors on Base. |
 | 036 | 14 | Should undo send an empty diagnostic array? | Observe both exact ranges disappear on the unchanged caller. Repeat for genuine close and after connection recovery. |
 | 037 | 14 | Should canceled requests and superseded requests be distinguishable? | Test them separately. Expect one `RequestCancelled` or `ContentModified` response and no late stale notifications. |
@@ -195,7 +195,7 @@ fn f(x: u8) -> u8
     { prove! {BODY}; x }
 ```
 
-The separate experiment bundle identifies the disposable grammar patch by SHA-256 `8945abc77296e7861b434db6ae14def055a146c633e1e742323020a34fe10cc3`. It applies only to the pinned candidate. The original source, generated parser and edited tree expectation remain outside this project.
+The maintainer's project handoff includes `rattle-tools-editor-evidence-8945abc7.zip`. Request that archive from the maintainer to replay the experiment. Check `grammar/interior.patch` against SHA-256 `8945abc77296e7861b434db6ae14def055a146c633e1e742323020a34fe10cc3`. It applies only to the pinned candidate. The original source, generated parser and edited tree expectation remain outside this project.
 
 ### Check the fixture
 
