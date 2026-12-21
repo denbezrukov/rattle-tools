@@ -4,6 +4,7 @@
 
 mod antt;
 mod antt_lexer;
+mod body;
 mod diagnostic;
 mod exports;
 mod positions;
@@ -13,6 +14,7 @@ mod regions;
 mod text;
 mod tokens;
 
+pub use body::check_bodies;
 pub use diagnostic::{Diagnostic, DiagnosticCause, Severity};
 pub use exports::{Export, SpecIndex, index_spec};
 pub use positions::{LineIndex, Position};
