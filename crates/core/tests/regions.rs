@@ -679,3 +679,56 @@ fn patterns_after_record_braces_are_not_closures() {
         assert!(clean(&text).regions().is_empty(), "{text}");
     }
 }
+
+#[test]
+fn closure_contracts_survive_patterns_prefixes_and_hints() {
+    for head in [
+        "|S { x }|",
+        "|S { a: Inner { x } }|",
+        "|(a, b), S { x }, [c, ..]|",
+        "#[inline] |x|",
+        "#[cold] #[allow(unused)] |x|",
+        "&|x|",
+        "&mut |x|",
+        "|| |x|",
+        "|y| |x|",
+        "|| ||",
+        "async move |S { x }|",
+    ] {
+        let text = format!("fn f() {{ let g = {head} ensures {{ specs.x }} {{ body }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+        assert_eq!(file.regions()[0].kind, RegionKind::Ensures);
+    }
+}
+
+#[test]
+fn contextual_callees_in_a_closure_do_not_hide_proof_arguments() {
+    for head in ["||", "move |x|", "async move |x|"] {
+        for callee in [
+            "spec",
+            "spec /* note */",
+            "always",
+            "total_if",
+            "panics_only_if",
+            "canceled",
+            "spec.method",
+            "spec::item",
+            "spec * call",
+            "for x in iter",
+        ] {
+            let body = if callee.starts_with("for ") {
+                " {}"
+            } else {
+                ""
+            };
+            let text = format!(
+                "fn f() {{ let g = {head} {callee}(x, {{ prove! {{ specs.x }}; true }}){body}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        }
+    }
+}

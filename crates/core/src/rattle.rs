@@ -128,6 +128,7 @@ enum Declaration {
     Container,
     ClosureParameters,
     AfterParameters,
+    PossibleClause,
     InlineContract,
 }
 
@@ -195,8 +196,11 @@ impl<'a> Parser<'a> {
                         self.header.push(end);
                     }
                 }
-                "{" if self.in_type_argument() => {
-                    // A const generic such as A<{ N }> belongs to the type.
+                "{" if self.in_type_argument()
+                    || self.declaration_kind == Some(Declaration::ClosureParameters) =>
+                {
+                    // A const generic or a destructured closure parameter is
+                    // part of the header, not a new block.
                     self.group(t);
                 }
                 "{" => self.open(t),
@@ -322,18 +326,23 @@ impl<'a> Parser<'a> {
 
     // A closure without a result type or clauses can have any expression
     // as its body. Return to expression mode before consuming its first token.
-    fn inline_header(&mut self, word: &str) -> bool {
-        use Declaration::{AfterParameters, ClosureParameters, InlineContract};
+    fn inline_header(&mut self, token: Token) -> bool {
+        use Declaration::{AfterParameters, ClosureParameters, InlineContract, PossibleClause};
+        let text = self.file.text;
+        let word = token.spelling(text);
         // A closing brace clears the header but still ends a pattern
         // or expression before a following infix operator.
-        let prev = self.file.tokens[..self.file.tokens.len() - 1]
+        let previous = self.file.tokens[..self.file.tokens.len() - 1]
             .iter()
             .rev()
-            .find(|t| !t.is_trivia())
-            .map(|t| t.spelling(self.file.text));
+            .find(|t| !t.is_trivia());
+        let prev = previous.map(|t| t.spelling(text));
         match self.declaration_kind {
             Some(ClosureParameters) => {
-                if word == "|" {
+                if word == "=>" {
+                    // A leading | can also start a match arm pattern.
+                    self.declaration_kind = None;
+                } else if word == "|" {
                     self.declaration_kind = Some(AfterParameters);
                 }
                 return true;
@@ -342,7 +351,25 @@ impl<'a> Parser<'a> {
                 if word == "move" && prev == Some("async") {
                     return true;
                 }
-                if word == "->" || Introducer::starts_clause(word) {
+                if matches!(word, "->" | "requires" | "ensures" | "ghost") {
+                    self.declaration_kind = Some(InlineContract);
+                    return true;
+                }
+                if Introducer::starts_clause(word) {
+                    self.declaration_kind = Some(PossibleClause);
+                    return true;
+                }
+                self.declaration_kind = None;
+            }
+            Some(PossibleClause) => {
+                // In `|| spec(x)`, spec is the callee. Wait for one more
+                // significant token before committing to the clause grammar.
+                let clause = if prev == Some("for") {
+                    token.kind == TokenKind::StringLiteral
+                } else {
+                    word == "{" || token.is_name()
+                };
+                if clause {
                     self.declaration_kind = Some(InlineContract);
                     return true;
                 }
@@ -352,24 +379,19 @@ impl<'a> Parser<'a> {
             Some(_) => return false,
             None => {}
         }
-        // Exclude infix | and ||, including before a struct literal named spec.
-        let operand = matches!(
-            prev,
-            None | Some(
-                "(" | "["
-                    | "{"
-                    | ";"
-                    | "="
-                    | ","
-                    | "=>"
-                    | ":"
-                    | "move"
-                    | "return"
-                    | "async"
-                    | "break"
-                    | "in"
-            )
-        );
+        // A grouped attribute leaves just its brackets in the header.
+        let hint = matches!(self.header.as_slice(), [.., pound, open, close]
+            if pound.spelling(text) == "#" && open.spelling(text) == "[" && close.spelling(text) == "]");
+        let operand = hint
+            || match prev {
+                None => true,
+                Some(
+                    "move" | "return" | "async" | "break" | "in" | "mut" | "const" | "pin" | "if"
+                    | "while" | "match" | "yield",
+                ) => true,
+                Some(")" | "]" | "}" | "?" | "." | "::") => false,
+                Some(_) => previous.is_some_and(|t| t.kind == TokenKind::Punctuation),
+            };
         self.declaration_kind = match word {
             "async" => Some(AfterParameters),
             "||" if operand => Some(AfterParameters),
@@ -383,10 +405,7 @@ impl<'a> Parser<'a> {
     // part of the previous result type, including through unsafe/extern.
     fn recover_header(&mut self, t: Token) {
         let text = self.file.text;
-        if self.function().is_some()
-            && self.pending.is_none()
-            && self.inline_header(t.spelling(text))
-        {
+        if self.function().is_some() && self.pending.is_none() && self.inline_header(t) {
             return;
         }
         if t.is_name()
