@@ -122,6 +122,8 @@ struct Block {
     /// Only the outermost skipped body needs an independent host scan.
     check_body: bool,
     host_depth: usize,
+    // A block after a cast and '<' can be a const argument or a comparison operand.
+    resume_cast: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -138,7 +140,8 @@ enum Declaration {
 enum Local {
     Binding,
     Alias,
-    Type,
+    Type(usize),
+    Cast { depth: usize, shift: bool },
 }
 
 struct Parser<'a> {
@@ -189,7 +192,10 @@ impl<'a> Parser<'a> {
                     let start = self.file.tokens.len() - 1;
                     let end = self.group(t);
                     self.file.opaque.push(start..self.file.tokens.len());
-                    if self.declaration_kind.is_some() || self.angle_depth != 0 {
+                    if self.declaration_kind.is_some()
+                        || self.angle_depth != 0
+                        || self.local.is_some()
+                    {
                         // A macro type is part of the current signature or argument list.
                         self.header.extend(end);
                     } else {
@@ -198,7 +204,8 @@ impl<'a> Parser<'a> {
                 }
                 "(" | "["
                     if self.in_signature()
-                        || self.angle_depth != 0
+                        || (self.angle_depth != 0
+                            && !matches!(self.local, Some(Local::Cast { .. })))
                         || self
                             .header
                             .last()
@@ -209,11 +216,13 @@ impl<'a> Parser<'a> {
                         self.header.push(end);
                     }
                 }
-                "{" if self.in_type_argument()
+                "{" if (self.in_type_argument()
+                    && !matches!(self.local, Some(Local::Cast { .. })))
+                    || self.local == Some(Local::Binding)
                     || self.declaration_kind == Some(Declaration::ClosureParameters) =>
                 {
-                    // A const generic or a destructured closure parameter is
-                    // part of the header, not a new block.
+                    // Const arguments and destructuring patterns belong
+                    // to the current declaration.
                     self.group(t);
                 }
                 "{" => self.open(t),
@@ -223,6 +232,12 @@ impl<'a> Parser<'a> {
                     self.file
                         .diagnostics
                         .push(Cause::UnbalancedGroup.at(t.span));
+                }
+                // The semicolon in a local array type belongs to its brackets.
+                ";" if matches!(self.local, Some(Local::Type(d) | Local::Cast { depth: d, .. })
+                    if self.cursor.depth() > d) =>
+                {
+                    self.header.push(t)
                 }
                 ";" => {
                     self.declaration();
@@ -237,16 +252,7 @@ impl<'a> Parser<'a> {
                     self.reset_header();
                 }
                 spelling => {
-                    let change = angle_change(spelling);
-                    if matches!(spelling, ">" | ">>") && self.angle_depth >= spelling.len() {
-                        self.generic_close = Some(t.span);
-                    }
-                    if change < 0 || (change > 0 && self.starts_type_arguments()) {
-                        self.angle_depth = self.angle_depth.saturating_add_signed(change);
-                    }
-                    if self.angle_depth == 0 && !self.in_signature() {
-                        self.local_type_context(spelling);
-                    }
+                    self.track_type(t, spelling);
                     self.header.push(t)
                 }
             }
@@ -519,41 +525,83 @@ impl<'a> Parser<'a> {
                 .header
                 .last()
                 .is_some_and(|t| t.spelling(self.file.text) == "::")
-            || matches!(self.local, Some(Local::Alias | Local::Type))
-            || self.cast_path()
+            || matches!(
+                self.local,
+                Some(Local::Alias | Local::Type(_) | Local::Cast { .. })
+            )
     }
 
-    // A type can span tuple elements and nested paths. End the annotation
-    // before inspecting comparisons in the initializer, even in Vec<T>=x.
-    fn local_type_context(&mut self, word: &str) {
+    // Generic arguments can end just before a bang. A cast is ambiguous
+    // during editing: preserve calls after '<' and do not treat shifts or
+    // comparisons as proof that a macro starts.
+    fn track_type(&mut self, token: Token, word: &str) {
         use Local::*;
-        self.local = match (self.local, word) {
-            (_, "let" | "static") | (None, "const") => Some(Binding),
-            (_, "type") => Some(Alias),
-            (Some(Binding), ":") | (Some(Alias), "=" | ">=" | ">>=") => Some(Type),
-            (_, "=" | ">=" | ">>=") => None,
-            (current, _) => current,
-        };
-    }
-
-    fn cast_path(&self) -> bool {
-        if !self.header.last().is_some_and(|name| name.is_name()) {
-            return false;
-        }
-        // Only walk a contiguous path and type prefixes. Stop at any
-        // earlier angle, so successive comparisons have disjoint lookbacks.
-        let mut segment = false;
-        for token in self.header.iter().rev().skip(1) {
-            match token.spelling(self.file.text) {
-                "as" | "->" => return true,
-                "::" => segment = true,
-                _ if segment && token.is_name() => segment = false,
-                "const" | "mut" | "pin" | "dyn" | "impl" | "&" | "&&" | "*" => {}
-                _ if token.kind == TokenKind::Lifetime => {}
-                _ => break,
+        let depth = self.cursor.depth();
+        if let Some(Cast {
+            depth: start,
+            shift,
+        }) = self.local
+        {
+            let prev = self.header.last().map(|t| t.spelling(self.file.text));
+            let binary = matches!(word, "&&" | "&" | "*")
+                && !matches!(
+                    prev,
+                    Some("as" | "<" | "<<" | "(" | "[" | "," | "&" | "&&" | "->" | "=")
+                )
+                && !self
+                    .header
+                    .last()
+                    .is_some_and(|t| t.kind == TokenKind::Lifetime);
+            if depth < start
+                || binary
+                || matches!(word, "==" | "!=" | "||" | "-" | "/" | "%" | "=>" | ".")
+                || (word == "+" && self.angle_depth == 0)
+                || (word == "," && depth == start && self.angle_depth == 0)
+                || (shift && self.angle_depth == 2 && word == ">>")
+            {
+                self.local = None;
+                self.angle_depth = 0;
+            } else if self.angle_depth == 0 && word == "<<" && prev != Some("::") {
+                self.local = Some(Cast {
+                    depth: start,
+                    shift: true,
+                });
+            } else if shift && self.angle_depth == 2 && word == ">" {
+                // A qualified type argument as in M<<T as Tr>::Item>.
+                self.local = Some(Cast {
+                    depth: start,
+                    shift: false,
+                });
             }
         }
-        false
+        let change = angle_change(word);
+        if matches!(word, ">" | ">>") && self.angle_depth >= word.len() {
+            self.generic_close = Some(token.span);
+        }
+        if change < 0 || (change > 0 && self.starts_type_arguments()) {
+            self.angle_depth = self.angle_depth.saturating_add_signed(change);
+        }
+        if self.angle_depth == 0 && !self.in_signature() {
+            self.local = match (self.local, word) {
+                (_, "let" | "static") => Some(Binding),
+                (_, "type") => Some(Alias),
+                (Some(Binding), ":") | (Some(Alias), "=" | ">=" | ">>=") => Some(Type(depth)),
+                (_, ":")
+                    if self
+                        .header
+                        .first()
+                        .is_some_and(|t| t.spelling(self.file.text) == "const") =>
+                {
+                    Some(Type(depth))
+                }
+                (None, "as") => Some(Cast {
+                    depth,
+                    shift: false,
+                }),
+                (_, "=" | ">=" | ">>=") => None,
+                (current, _) => current,
+            };
+        }
     }
 
     fn in_type_argument(&self) -> bool {
@@ -684,6 +732,12 @@ impl<'a> Parser<'a> {
             region_start: self.file.regions.len(),
             check_body,
             host_depth: self.cursor.depth() - 1,
+            resume_cast: match self.local {
+                Some(Local::Cast { depth, .. }) if self.in_type_argument() => {
+                    Some((depth, self.angle_depth))
+                }
+                _ => None,
+            },
         });
         self.reset_header();
     }
@@ -701,6 +755,15 @@ impl<'a> Parser<'a> {
                 .push(Cause::UnexpectedBrace.at(t.span));
             return;
         };
+        // We walked the block so a proof in an operand stays visible.
+        // Retain the alternative reading in case a macro path follows.
+        if let Some((depth, angles)) = block.resume_cast {
+            self.local = Some(Local::Cast {
+                depth,
+                shift: false,
+            });
+            self.angle_depth = angles;
+        }
         if !self.cursor.finish_group(block.host_depth) {
             self.file
                 .diagnostics

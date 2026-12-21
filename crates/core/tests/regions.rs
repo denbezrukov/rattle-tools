@@ -1144,3 +1144,50 @@ fn comparison_inside_values_leaves_the_proof_visible() {
         assert_eq!(file.regions().len(), 1, "{text}");
     }
 }
+
+#[test]
+fn one_macro_or_an_array_cannot_end_the_surrounding_type() {
+    for usage in [
+        "let x: (g!{A}, @) = val;",
+        "let x: ([T;2], @) = val;",
+        "let S { x }: @ = val;",
+        "type Local = (A!(), @);",
+        "let x = val as (u8, @);",
+        "let x = val as a::B<T>::@;",
+        "let x = val as <T as Tr>::@;",
+        "let x = val as (*mut @, &@);",
+        "let x = val as qty<{if ok { 0 } else { 1 }}>!{@};",
+        "let x = val as qty::<Box<dyn X + Send>>!{@};",
+        "let x = val as qty<dyn Trait + Sync>!{@};",
+    ] {
+        let local = usage.replace('@', "m<T>!{prove! { hidden }}");
+        let text = format!("fn f() {{ {local} prove! {{ actual }} }} fn next() {{}}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), " actual ");
+        assert_eq!(file.items().len(), 2);
+    }
+}
+
+#[test]
+fn ambiguous_angles_after_cast_do_not_hide_the_operand() {
+    for expr in [
+        "|| value as F < test(@)",
+        "value as F < test(@)",
+        "value as F < b && d > ![@]",
+        "value as F << b >> ![@]",
+        "(value as F) < b && d > ![@]",
+        "value as F < [@][0]",
+        "value as F < { @; x }",
+        "value as F < g(@) && d > ![true]",
+    ] {
+        let text = format!(
+            "fn f() {{ let x = {}; }} fn tail() {{}}",
+            expr.replace('@', "prove! { live }")
+        );
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+    }
+}
