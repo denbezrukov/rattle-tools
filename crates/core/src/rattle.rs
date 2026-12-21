@@ -82,6 +82,7 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         angle_depth: 0,
         generic_close: None,
         local: None,
+        type_groups: Vec::new(),
         damaged_header: false,
         declaration_kind: None,
         uncertain: false,
@@ -122,8 +123,9 @@ struct Block {
     /// Only the outermost skipped body needs an independent host scan.
     check_body: bool,
     host_depth: usize,
-    // A block after a cast and '<' can be a const argument or a comparison operand.
-    resume_cast: Option<(usize, usize)>,
+    // A binding pattern or a const argument can contain macros. Walk the
+    // block and return to the surrounding type or binding at its close.
+    resume: Option<(Option<Local>, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,8 +142,17 @@ enum Declaration {
 enum Local {
     Binding,
     Alias,
-    Type(usize),
+    Type,
     Cast { depth: usize, shift: bool },
+}
+
+// Keep operators inside array lengths, tuples and function inputs from
+// changing the enclosing type. A group can also be the inputs of F<l>(T).
+struct TypeGroup {
+    depth: usize,
+    local: Option<Local>,
+    angles: usize,
+    inputs: bool,
 }
 
 struct Parser<'a> {
@@ -154,6 +165,7 @@ struct Parser<'a> {
     // Only a delimiter that actually closed type arguments can precede a macro bang.
     generic_close: Option<Span>,
     local: Option<Local>,
+    type_groups: Vec<TypeGroup>,
     damaged_header: bool,
     declaration_kind: Option<Declaration>,
     // If host framing disagrees there is no trustworthy restart offset.
@@ -204,40 +216,43 @@ impl<'a> Parser<'a> {
                 }
                 "(" | "["
                     if self.in_signature()
-                        || (self.angle_depth != 0
-                            && !matches!(self.local, Some(Local::Cast { .. })))
                         || self
                             .header
                             .last()
                             .is_some_and(|prev| prev.spelling(text) == "#") =>
                 {
+                    let inputs = self.level_inputs(t);
                     self.header.push(t);
                     if let Some(end) = self.group(t) {
+                        if inputs {
+                            self.generic_close = Some(end.span);
+                        }
                         self.header.push(end);
                     }
                 }
-                "{" if (self.in_type_argument()
-                    && !matches!(self.local, Some(Local::Cast { .. })))
-                    || self.local == Some(Local::Binding)
+                "{" if (self.in_signature() && self.in_type_argument())
                     || self.declaration_kind == Some(Declaration::ClosureParameters) =>
                 {
-                    // Const arguments and destructuring patterns belong
-                    // to the current declaration.
+                    // Enclosing item signatures are skipped by the body check.
                     self.group(t);
                 }
                 "{" => self.open(t),
                 "}" => self.close(t),
+                "(" | "[" if self.enter_type_group(t) => self.header.push(t),
+                ")" | "]" if self.leave_type_group(t) => self.header.push(t),
                 ")" | "]" if self.in_signature() => {
                     self.damaged_header = true;
                     self.file
                         .diagnostics
                         .push(Cause::UnbalancedGroup.at(t.span));
                 }
-                // The semicolon in a local array type belongs to its brackets.
-                ";" if matches!(self.local, Some(Local::Type(d) | Local::Cast { depth: d, .. })
-                    if self.cursor.depth() > d) =>
+                ";" if self
+                    .type_groups
+                    .last()
+                    .is_some_and(|g| g.depth == self.cursor.depth()) =>
                 {
-                    self.header.push(t)
+                    // The length is an expression in its own right.
+                    self.reset_header();
                 }
                 ";" => {
                     self.declaration();
@@ -516,6 +531,46 @@ impl<'a> Parser<'a> {
         self.function().is_none() || self.declaration_kind.is_some()
     }
 
+    fn level_inputs(&self, t: Token) -> bool {
+        t.spelling(self.file.text) == "("
+            && self.header.last().is_some_and(|p| {
+                self.generic_close == Some(p.span)
+                    && matches!(p.spelling(self.file.text), ">" | ">>")
+            })
+    }
+
+    fn enter_type_group(&mut self, open: Token) -> bool {
+        if self.angle_depth == 0 && !matches!(self.local, Some(Local::Type | Local::Cast { .. })) {
+            return false;
+        }
+        self.type_groups.push(TypeGroup {
+            depth: self.cursor.depth(),
+            local: self.local,
+            angles: self.angle_depth,
+            inputs: self.level_inputs(open),
+        });
+        if self.angle_depth > 0 && !matches!(self.local, Some(Local::Cast { .. })) {
+            self.local = Some(Local::Type);
+        }
+        self.angle_depth = 0;
+        true
+    }
+
+    fn leave_type_group(&mut self, end: Token) -> bool {
+        let Some(group) = self
+            .type_groups
+            .pop_if(|g| g.depth == self.cursor.depth() + 1)
+        else {
+            return false;
+        };
+        self.local = group.local;
+        self.angle_depth = group.angles;
+        if group.inputs {
+            self.generic_close = Some(end.span);
+        }
+        true
+    }
+
     fn starts_type_arguments(&self) -> bool {
         // Value paths need an explicit ::. A cast, local annotation or
         // alias can use plain <T>, just like a type in an item signature.
@@ -527,7 +582,7 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.spelling(self.file.text) == "::")
             || matches!(
                 self.local,
-                Some(Local::Alias | Local::Type(_) | Local::Cast { .. })
+                Some(Local::Alias | Local::Type | Local::Cast { .. })
             )
     }
 
@@ -546,15 +601,33 @@ impl<'a> Parser<'a> {
             let binary = matches!(word, "&&" | "&" | "*")
                 && !matches!(
                     prev,
-                    Some("as" | "<" | "<<" | "(" | "[" | "," | "&" | "&&" | "->" | "=")
+                    Some(
+                        "as" | "<"
+                            | "<<"
+                            | "("
+                            | "["
+                            | ","
+                            | "&"
+                            | "&&"
+                            | "->"
+                            | "="
+                            | ":"
+                            | "const"
+                            | "mut"
+                            | "pin"
+                    )
                 )
                 && !self
                     .header
                     .last()
                     .is_some_and(|t| t.kind == TokenKind::Lifetime);
+            // Negative constant arguments start with a separate minus.
+            let negative = self.angle_depth != 0 && matches!(prev, Some("<" | ","));
             if depth < start
                 || binary
-                || matches!(word, "==" | "!=" | "||" | "-" | "/" | "%" | "=>" | ".")
+                || (word == "-" && !negative)
+                || (matches!(word, ">" | ">>") && self.angle_depth < word.len())
+                || matches!(word, "==" | "!=" | "||" | "/" | "%" | "=>" | ".")
                 || (word == "+" && self.angle_depth == 0)
                 || (word == "," && depth == start && self.angle_depth == 0)
                 || (shift && self.angle_depth == 2 && word == ">>")
@@ -566,7 +639,7 @@ impl<'a> Parser<'a> {
                     depth: start,
                     shift: true,
                 });
-            } else if shift && self.angle_depth == 2 && word == ">" {
+            } else if shift && matches!(word, ">" | ">>") && self.angle_depth == word.len() + 1 {
                 // A qualified type argument as in M<<T as Tr>::Item>.
                 self.local = Some(Cast {
                     depth: start,
@@ -585,14 +658,14 @@ impl<'a> Parser<'a> {
             self.local = match (self.local, word) {
                 (_, "let" | "static") => Some(Binding),
                 (_, "type") => Some(Alias),
-                (Some(Binding), ":") | (Some(Alias), "=" | ">=" | ">>=") => Some(Type(depth)),
+                (Some(Binding), ":") | (Some(Alias), "=" | ">=" | ">>=") => Some(Type),
                 (_, ":")
                     if self
                         .header
                         .first()
                         .is_some_and(|t| t.spelling(self.file.text) == "const") =>
                 {
-                    Some(Type(depth))
+                    Some(Type)
                 }
                 (None, "as") => Some(Cast {
                     depth,
@@ -732,12 +805,8 @@ impl<'a> Parser<'a> {
             region_start: self.file.regions.len(),
             check_body,
             host_depth: self.cursor.depth() - 1,
-            resume_cast: match self.local {
-                Some(Local::Cast { depth, .. }) if self.in_type_argument() => {
-                    Some((depth, self.angle_depth))
-                }
-                _ => None,
-            },
+            resume: (self.local == Some(Local::Binding) || self.in_type_argument())
+                .then_some((self.local, self.angle_depth)),
         });
         self.reset_header();
     }
@@ -755,13 +824,8 @@ impl<'a> Parser<'a> {
                 .push(Cause::UnexpectedBrace.at(t.span));
             return;
         };
-        // We walked the block so a proof in an operand stays visible.
-        // Retain the alternative reading in case a macro path follows.
-        if let Some((depth, angles)) = block.resume_cast {
-            self.local = Some(Local::Cast {
-                depth,
-                shift: false,
-            });
+        if let Some((local, angles)) = block.resume {
+            self.local = local;
             self.angle_depth = angles;
         }
         if !self.cursor.finish_group(block.host_depth) {
@@ -769,6 +833,12 @@ impl<'a> Parser<'a> {
                 .diagnostics
                 .push(Cause::UnbalancedGroup.at(block.open));
         }
+        // A missing group delimiter must not leak a type into a later block.
+        while self
+            .type_groups
+            .pop_if(|a| a.depth > block.host_depth)
+            .is_some()
+        {}
         let body = &self.file.text[block.open.end() as usize..t.span.end() as usize];
         if block.check_body
             && let Err(cause) = check_host(body, self.nesting - block.host_depth, false)

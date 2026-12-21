@@ -1191,3 +1191,104 @@ fn ambiguous_angles_after_cast_do_not_hide_the_operand() {
         assert_eq!(file.regions()[0].kind, RegionKind::Proof);
     }
 }
+
+#[test]
+fn operators_in_type_arguments_are_local_to_their_argument() {
+    for path in ["<T as Tr>::m::", "value as m", "value as m::", "m::"] {
+        for args in [
+            "-1",
+            "A, /* const */ - 2",
+            "Outer<<T as Tr>::Inner<-1>>",
+            "[u8; N - 1]",
+            "[u8; N >> 1]",
+            "fn([T; n / 2]) -> U",
+            "([u8; if x > y {1} else {2}], [T; {n * 2}])",
+            "[[u8; a.len()]; A << 2]",
+        ] {
+            let text = format!(
+                "fn f() {{ let v = {path}<{args}>!(prove!{{hidden}} fn phantom() {{}}); prove!{{shown}}; }} fn tail() {{}}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.items().len(), 2, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            let proof = &file.regions()[0];
+            assert_eq!(part(&text, proof.interior), "shown", "{text}");
+            assert_eq!(proof.owner, file.items()[0].name);
+        }
+    }
+}
+
+#[test]
+fn nested_comparison_operands_are_still_expressions() {
+    for operand in [
+        "[a < b && c > ![@]][0]",
+        "[x; if ok { @; 1 } else { 2 }][0]",
+        "test(x, [@])",
+        "-f(@)",
+    ] {
+        let text = format!(
+            "fn f() {{ let v = x as F < {}; }}",
+            operand.replace('@', "prove! { real }")
+        );
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn function_inputs_and_pointers_can_be_part_of_a_macro_type() {
+    for ty in [
+        "m<fn(p: &A) -> B>",
+        "m::<fn(p: *const T) -> U>",
+        "m<*mut *const T>",
+        "m<&'a mut *const T>",
+        "m<<A as B<X>>::C<Y>>",
+        "m<T>(A, B)",
+        "m<T>(fn(x: &A) -> B, [U; 3])",
+    ] {
+        for form in [
+            "fn f() -> @ ensures {real} { x }",
+            "fn f() { let x: @ = y; prove!{real} }",
+            "fn f() { let x = val as @; prove!{real} }",
+        ] {
+            let text = form.replace('@', &format!("{ty}!(prove!{{fake}} fn fake() {{}})"));
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+        }
+    }
+}
+
+#[test]
+fn nested_macro_groups_stay_visible_to_the_body_reader() {
+    for usage in [
+        "let x: W<(@,u8)> = y;",
+        "let x: W<[u8; @]> = y;",
+        "let x: W<{3 + @}> = y;",
+        "let S { field: @ }: S = v;",
+        "let y = f::<fn(@) -> T>(z);",
+        "let y = f::<[@; 3]>(z);",
+        "let y = f::<{ @ }>(z);",
+        "let y = x as F<(@,u8)>;",
+    ] {
+        let group = "(hidden(,x) fn phantom() {} prove!{fake})";
+        let text = format!(
+            "fn f() {{ {} prove!{{real}}; }}",
+            usage.replace('@', &format!("m::<T>!{group}"))
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        let tokens = &file.tokens()[file.macro_groups()[0].clone()];
+        assert_eq!(
+            &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+            group
+        );
+    }
+}
