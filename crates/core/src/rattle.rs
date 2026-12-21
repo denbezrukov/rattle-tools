@@ -80,6 +80,8 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         blocks: Vec::new(),
         header: Vec::new(),
         angle_depth: 0,
+        generic_close: None,
+        local: None,
         damaged_header: false,
         declaration_kind: None,
         uncertain: false,
@@ -132,6 +134,13 @@ enum Declaration {
     InlineContract,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Local {
+    Binding,
+    Alias,
+    Type,
+}
+
 struct Parser<'a> {
     cursor: TokenCursor<'a>,
     file: RattleFile<'a>,
@@ -139,6 +148,9 @@ struct Parser<'a> {
     // Significant tokens of the current header, with bracketed groups elided.
     header: Vec<Token>,
     angle_depth: usize,
+    // Only a delimiter that actually closed type arguments can precede a macro bang.
+    generic_close: Option<Span>,
+    local: Option<Local>,
     damaged_header: bool,
     declaration_kind: Option<Declaration>,
     // If host framing disagrees there is no trustworthy restart offset.
@@ -177,8 +189,8 @@ impl<'a> Parser<'a> {
                     let start = self.file.tokens.len() - 1;
                     let end = self.group(t);
                     self.file.opaque.push(start..self.file.tokens.len());
-                    if self.declaration_kind.is_some() {
-                        // A macro type is part of the current signature.
+                    if self.declaration_kind.is_some() || self.angle_depth != 0 {
+                        // A macro type is part of the current signature or argument list.
                         self.header.extend(end);
                     } else {
                         self.reset_header();
@@ -186,6 +198,7 @@ impl<'a> Parser<'a> {
                 }
                 "(" | "["
                     if self.in_signature()
+                        || self.angle_depth != 0
                         || self
                             .header
                             .last()
@@ -225,8 +238,14 @@ impl<'a> Parser<'a> {
                 }
                 spelling => {
                     let change = angle_change(spelling);
+                    if matches!(spelling, ">" | ">>") && self.angle_depth >= spelling.len() {
+                        self.generic_close = Some(t.span);
+                    }
                     if change < 0 || (change > 0 && self.starts_type_arguments()) {
                         self.angle_depth = self.angle_depth.saturating_add_signed(change);
+                    }
+                    if self.angle_depth == 0 && !self.in_signature() {
+                        self.local_type_context(spelling);
                     }
                     self.header.push(t)
                 }
@@ -298,6 +317,13 @@ impl<'a> Parser<'a> {
     fn is_macro(&self) -> bool {
         let text = self.file.text;
         match self.header.as_slice() {
+            // A value path may end in ::<T>, and a type path in <T>.
+            // Greater-than and shift operators leave no such marker.
+            [.., close, bang]
+                if Some(close.span) == self.generic_close && bang.spelling(text) == "!" =>
+            {
+                true
+            }
             [.., name, bang] if bang.spelling(text) == "!" && name.is_name() => {
                 let qualified = self
                     .header
@@ -462,6 +488,8 @@ impl<'a> Parser<'a> {
     fn reset_header(&mut self) {
         self.header.clear();
         self.angle_depth = 0;
+        self.generic_close = None;
+        self.local = None;
         self.damaged_header = false;
         self.declaration_kind = None;
     }
@@ -483,14 +511,49 @@ impl<'a> Parser<'a> {
     }
 
     fn starts_type_arguments(&self) -> bool {
-        // In expression paths, generic arguments need an explicit ::.
-        // An ordinary comparison cannot turn the next block into a type.
+        // Value paths need an explicit ::. A cast, local annotation or
+        // alias can use plain <T>, just like a type in an item signature.
         self.in_signature()
             || self.angle_depth != 0
             || self
                 .header
                 .last()
                 .is_some_and(|t| t.spelling(self.file.text) == "::")
+            || matches!(self.local, Some(Local::Alias | Local::Type))
+            || self.cast_path()
+    }
+
+    // A type can span tuple elements and nested paths. End the annotation
+    // before inspecting comparisons in the initializer, even in Vec<T>=x.
+    fn local_type_context(&mut self, word: &str) {
+        use Local::*;
+        self.local = match (self.local, word) {
+            (_, "let" | "static") | (None, "const") => Some(Binding),
+            (_, "type") => Some(Alias),
+            (Some(Binding), ":") | (Some(Alias), "=" | ">=" | ">>=") => Some(Type),
+            (_, "=" | ">=" | ">>=") => None,
+            (current, _) => current,
+        };
+    }
+
+    fn cast_path(&self) -> bool {
+        if !self.header.last().is_some_and(|name| name.is_name()) {
+            return false;
+        }
+        // Only walk a contiguous path and type prefixes. Stop at any
+        // earlier angle, so successive comparisons have disjoint lookbacks.
+        let mut segment = false;
+        for token in self.header.iter().rev().skip(1) {
+            match token.spelling(self.file.text) {
+                "as" | "->" => return true,
+                "::" => segment = true,
+                _ if segment && token.is_name() => segment = false,
+                "const" | "mut" | "pin" | "dyn" | "impl" | "&" | "&&" | "*" => {}
+                _ if token.kind == TokenKind::Lifetime => {}
+                _ => break,
+            }
+        }
+        false
     }
 
     fn in_type_argument(&self) -> bool {

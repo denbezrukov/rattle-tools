@@ -1017,3 +1017,130 @@ fn implementation_declarations_survive_prefixes() {
         }
     }
 }
+
+#[test]
+fn explicit_type_arguments_before_macro_payloads() {
+    for path in [
+        "m::<T>",
+        "m::<Pair<A,B>>",
+        "crate::m:: /* gap */ <u8>",
+        "<A as B>::m::<[u8; 3]>",
+        "m::<fn(i32) -> i32>",
+        "m::<{ if x < y { 0 } else { 1 } }>",
+        "m::<<A as Trait>::Item>",
+        "m::<Wrap<t!()>>",
+        "m::<Pair<fn(), [u8; 3]>>",
+    ] {
+        for (left, right) in [("(", ")"), ("[", "]"), ("{", "}")] {
+            let group = format!(
+                "{left}fn phantom() ensures {{ specs.no }} {{}} prove! {{ specs.no }}{right}"
+            );
+            let text = format!(
+                "fn f() {{ let v = {path} /*a*/ ! /*b*/ {group}; prove! {{ specs.yes }}; }} fn next() {{}}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 2, "{text}");
+            assert_eq!(part(&text, file.items()[1].name), "next");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            let proof = &file.regions()[0];
+            assert_eq!(part(&text, proof.interior), " specs.yes ");
+            assert_eq!(proof.owner, file.items()[0].name);
+            let tokens = &file.tokens()[file.macro_groups().last().unwrap().clone()];
+            assert_eq!(
+                &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+                group
+            );
+        }
+    }
+}
+
+#[test]
+fn generic_macro_type_does_not_consume_the_following_contract() {
+    for ty in [
+        "m<T>!{Ty}",
+        "m::<T>!()",
+        "Wrap<t::m<X>![Ty]>",
+        "m<Vec<Vec<T>>>!{Ty}",
+    ] {
+        let text = format!("fn f() -> {ty} ensures {{ specs.yes }} {{ prove! {{ ok }}; value }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.items().len(), 1);
+        assert!(file.items()[0].body.is_some());
+        assert_eq!(file.regions().len(), 2);
+        assert_eq!(file.regions()[0].kind, RegionKind::Ensures);
+        assert_eq!(file.regions()[1].kind, RegionKind::Proof);
+    }
+}
+
+#[test]
+fn negation_after_comparison_is_not_a_macro() {
+    for lhs in [
+        "i >",
+        "i >>",
+        "i >=",
+        "g::<T>() >",
+        "g::<T> >",
+        "a < i && b >",
+        "g::<T> >>",
+        "i >>= ",
+        "i > /* gap */",
+    ] {
+        for expr in [
+            "(prove! { ok })",
+            "[prove! { ok }]",
+            "{ prove! { ok }; false }",
+        ] {
+            let text = format!("fn f() {{ {lhs} !{expr}; }}");
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        }
+    }
+}
+
+#[test]
+fn local_type_macros_keep_their_payloads_opaque() {
+    for usage in [
+        "let x: @ = y;",
+        "let x: &mut @ = y;",
+        "let _: core::m::@ = v;",
+        "let v: Wrapper<@> = v;",
+        "let a: [@; 2] = v;",
+        "let a: (@, u8) = val;",
+        "let a: (u8, @) = val;",
+        "let a: (Vec<u8>, @) = val;",
+        "type Local = @;",
+        "let x = value as @;",
+    ] {
+        let local = usage.replace('@', "m<Pair<X,Y>>!{prove! { hidden }}");
+        let text = format!("fn f() {{ {local} prove! {{ actual }} }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), " actual ");
+    }
+}
+
+#[test]
+fn comparison_inside_values_leaves_the_proof_visible() {
+    for usage in [
+        "let x: bool = a < b && c > @;",
+        "let _ = S { field: a < b && c > @ };",
+        "let r = g(a as T, b < c && d > @);",
+        "let x = (z as u32) + 1 < y && g > @;",
+        "let x = z as T && b < c && d > @;",
+        "let x = z as T * b < c && d > @;",
+        "let a = b::<T> < c && d > @;",
+        "if a < b && c > @ {}",
+    ] {
+        let text = format!(
+            "fn f() {{ {} }}",
+            usage.replace('@', "!{ prove! { actual }; x }")
+        );
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
