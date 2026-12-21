@@ -1,0 +1,879 @@
+//! Structural pass for Rattle. Signatures decide when to read embedded
+//! tokens. A separate body check can walk the same file-relative leaves.
+
+use crate::regions::{Introducer, expects_type};
+use crate::{
+    Diagnostic, DiagnosticCause as Cause, Language, Limits, Region, RegionKind, Span, Token,
+    TokenCursor, TokenKind,
+};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemKind {
+    Function,
+    Struct,
+    Enum,
+    Trait,
+    Impl,
+    Module,
+    Ghost,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Item {
+    pub kind: ItemKind,
+    pub keyword: Span,
+    /// An incomplete header cannot establish trustworthy clause ownership.
+    pub damaged: bool,
+    /// For an impl, the implemented type's name or the impl keyword if unnamed.
+    pub name: Span,
+    /// Braced source including both braces. Absent for declarations without a body.
+    pub body: Option<Span>,
+}
+
+/// An immutable source and its flat syntax records. Offsets never cross revisions.
+#[derive(Debug)]
+pub struct RattleFile<'a> {
+    text: &'a str,
+    tokens: Vec<Token>,
+    items: Vec<Item>,
+    regions: Vec<Region>,
+    opaque: Vec<Range<usize>>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> RattleFile<'a> {
+    pub fn text(&self) -> &'a str {
+        self.text
+    }
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+    pub fn regions(&self) -> &[Region] {
+        &self.regions
+    }
+    /// Token ranges of macro groups whose contents are outside structural checks.
+    pub fn macro_groups(&self) -> &[Range<usize>] {
+        &self.opaque
+    }
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+/// Frame declarations, bodies and embedded AnTT without macro expansion or type checking.
+pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
+    let file = RattleFile {
+        text,
+        tokens: Vec::new(),
+        items: Vec::new(),
+        regions: Vec::new(),
+        opaque: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    Parser {
+        cursor: TokenCursor::new(text, limits),
+        file,
+        blocks: Vec::new(),
+        header: Vec::new(),
+        angle_depth: 0,
+        damaged_header: false,
+        declaration_kind: None,
+        uncertain: false,
+        pending: None,
+        location: Location::default(),
+        nesting: limits.max_nesting,
+    }
+    .run()
+}
+
+// Advance once per token, including trivia. Recounting each line prefix
+// from scratch would make a line full of small regions quadratic.
+#[derive(Default)]
+struct Location {
+    line_start: u32,
+    column: u32,
+}
+
+impl Location {
+    fn advance(&mut self, text: &str, token: Token) {
+        let s = token.spelling(text);
+        if let Some(i) = s.rfind(['\r', '\n']) {
+            let suffix = &s[i + 1..];
+            self.line_start = token.span.end() - suffix.len() as u32;
+            self.column = suffix.chars().count() as u32;
+        } else {
+            self.column += s.chars().count() as u32;
+        }
+    }
+}
+
+struct Block {
+    open: Span,
+    item: Option<usize>,
+    /// Nearest enclosing function, including through anonymous blocks.
+    function: Option<Span>,
+    region_start: usize,
+    /// Only the outermost skipped body needs an independent host scan.
+    check_body: bool,
+    host_depth: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Declaration {
+    Function,
+    Container(Span),
+    ClosureParameters,
+    AfterParameters,
+    PossibleClause,
+    InlineContract,
+}
+
+struct Parser<'a> {
+    cursor: TokenCursor<'a>,
+    file: RattleFile<'a>,
+    blocks: Vec<Block>,
+    // Significant tokens of the current header, with bracketed groups elided.
+    header: Vec<Token>,
+    angle_depth: usize,
+    damaged_header: bool,
+    declaration_kind: Option<Declaration>,
+    // If host framing disagrees there is no trustworthy restart offset.
+    uncertain: bool,
+    // A signature remains pending across any number of clauses.
+    pending: Option<usize>,
+    location: Location,
+    nesting: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn next(&mut self, language: Language) -> Option<Token> {
+        let token = self.cursor.next_token(language)?;
+        self.location.advance(self.file.text, token);
+        self.file.tokens.push(token);
+        Some(token)
+    }
+
+    fn run(mut self) -> RattleFile<'a> {
+        let text = self.file.text;
+        while let Some(t) = self.next(Language::Rattle) {
+            if t.is_trivia() {
+                continue;
+            }
+            match t.kind {
+                TokenKind::Eof => break,
+                TokenKind::Unscanned => {
+                    self.next(Language::Rattle);
+                    break;
+                }
+                _ => {}
+            }
+            self.recover_header(t);
+            match t.spelling(text) {
+                "{" | "[" | "(" if self.is_macro() => {
+                    let start = self.file.tokens.len() - 1;
+                    let end = self.group(t);
+                    self.file.opaque.push(start..self.file.tokens.len());
+                    if self.declaration_kind.is_some() {
+                        // A macro type is part of the current signature.
+                        self.header.extend(end);
+                    } else {
+                        self.reset_header();
+                    }
+                }
+                "(" | "["
+                    if self.in_signature()
+                        || self
+                            .header
+                            .last()
+                            .is_some_and(|prev| prev.spelling(text) == "#") =>
+                {
+                    self.header.push(t);
+                    if let Some(end) = self.group(t) {
+                        self.header.push(end);
+                    }
+                }
+                "{" if self.in_type_argument()
+                    || self.declaration_kind == Some(Declaration::ClosureParameters) =>
+                {
+                    // A const generic or a destructured closure parameter is
+                    // part of the header, not a new block.
+                    self.group(t);
+                }
+                "{" => self.open(t),
+                "}" => self.close(t),
+                ")" | "]" if self.in_signature() => {
+                    self.damaged_header = true;
+                    self.file
+                        .diagnostics
+                        .push(Cause::UnbalancedGroup.at(t.span));
+                }
+                ";" => {
+                    self.declaration();
+                    self.reset_header();
+                    self.pending = None;
+                }
+                "," if self
+                    .pending
+                    .is_some_and(|id| self.file.items[id].kind == ItemKind::Ghost) =>
+                {
+                    self.pending = None;
+                    self.reset_header();
+                }
+                spelling => {
+                    let change = angle_change(spelling);
+                    if change < 0 || (change > 0 && self.starts_type_arguments()) {
+                        self.angle_depth = self.angle_depth.saturating_add_signed(change);
+                    }
+                    self.header.push(t)
+                }
+            }
+        }
+        let refused = self
+            .cursor
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "resource.limit");
+        if let Some(block) = self.blocks.first() {
+            if !refused {
+                self.file
+                    .diagnostics
+                    .push(Cause::UnclosedBrace.at(block.open));
+            }
+            // Even after a resource refusal the unclosed body has not
+            // passed its independent host check.
+            self.damage_since(block.region_start);
+        } else if !refused
+            && self.file.diagnostics.is_empty()
+            && self.cursor.diagnostics().is_empty()
+        {
+            self.declaration();
+            self.missing_body();
+        }
+        self.file
+            .diagnostics
+            .extend_from_slice(self.cursor.diagnostics());
+        self.file
+    }
+
+    // Consume balanced arguments, attributes or opaque macro payloads once.
+    // The cursor applies the same token and nesting budget throughout.
+    fn group(&mut self, open: Token) -> Option<Token> {
+        let parent_depth = self.cursor.depth() - 1;
+        let mut depth = 1usize;
+        while let Some(t) = self.next(Language::Rattle) {
+            if t.kind == TokenKind::Eof {
+                self.file
+                    .diagnostics
+                    .push(Cause::UnbalancedGroup.at(open.span));
+                return None;
+            }
+            match t.spelling(self.file.text) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if !self.cursor.finish_group(parent_depth) {
+                            self.damaged_header = true;
+                            self.file
+                                .diagnostics
+                                .push(Cause::UnbalancedGroup.at(open.span));
+                        }
+                        return Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn function(&self) -> Option<Span> {
+        self.blocks.last().and_then(|b| b.function)
+    }
+
+    fn is_macro(&self) -> bool {
+        let text = self.file.text;
+        match self.header.as_slice() {
+            [.., name, bang] if bang.spelling(text) == "!" && name.is_name() => {
+                let qualified = self
+                    .header
+                    .iter()
+                    .rev()
+                    .nth(2)
+                    .is_some_and(|p| matches!(p.spelling(text), "::" | "."));
+                qualified
+                    || match name.spelling(text) {
+                        "prove" => self.in_signature(),
+                        // A bang can also be negation or the never type,
+                        // including after a borrow, pointer or impl's 'for'.
+                        "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else"
+                        | "for" | "mut" | "const" | "as" | "impl" => false,
+                        _ => true,
+                    }
+            }
+            [.., rules, bang, _] => {
+                rules.spelling(text) == "macro_rules" && bang.spelling(text) == "!"
+            }
+            _ => false,
+        }
+    }
+
+    // A closure without a result type or clauses can have any expression
+    // as its body. Return to expression mode before consuming its first token.
+    fn inline_header(&mut self, token: Token) -> bool {
+        use Declaration::{AfterParameters, ClosureParameters, InlineContract, PossibleClause};
+        let text = self.file.text;
+        let word = token.spelling(text);
+        // A closing brace clears the header but still ends a pattern
+        // or expression before a following infix operator.
+        let previous = self.file.tokens[..self.file.tokens.len() - 1]
+            .iter()
+            .rev()
+            .find(|t| !t.is_trivia());
+        let prev = previous.map(|t| t.spelling(text));
+        match self.declaration_kind {
+            Some(ClosureParameters) => {
+                if matches!(word, "if" | "=>" | ")" | "]") {
+                    // A leading | can also start a pattern. A guard, arrow
+                    // or enclosing group's end rules out a parameter list.
+                    // Groups opened inside the list are consumed whole.
+                    self.declaration_kind = None;
+                } else if word == "|" {
+                    self.declaration_kind = Some(AfterParameters);
+                }
+                return true;
+            }
+            Some(AfterParameters) => {
+                if word == "move" && prev == Some("async") {
+                    return true;
+                }
+                if matches!(word, "->" | "requires" | "ensures" | "ghost") {
+                    self.declaration_kind = Some(InlineContract);
+                    return true;
+                }
+                if Introducer::starts_clause(word) {
+                    self.declaration_kind = Some(PossibleClause);
+                    return true;
+                }
+                self.declaration_kind = None;
+            }
+            Some(PossibleClause) => {
+                // In `|| spec(x)`, spec is the callee. Wait for one more
+                // significant token before committing to the clause grammar.
+                let clause = if prev == Some("for") {
+                    token.kind == TokenKind::StringLiteral
+                } else {
+                    // Word tokens include expression keywords. A cast or
+                    // control-flow boundary cannot name a contract clause.
+                    word == "{" || (token.is_name() && !matches!(word, "as" | "if" | "in" | "else"))
+                };
+                if clause {
+                    self.declaration_kind = Some(InlineContract);
+                    return true;
+                }
+                self.declaration_kind = None;
+            }
+            Some(InlineContract) => return true,
+            Some(_) => return false,
+            None => {}
+        }
+        // A grouped attribute leaves just its brackets in the header.
+        let hint = matches!(self.header.as_slice(), [.., pound, open, close]
+            if pound.spelling(text) == "#" && open.spelling(text) == "[" && close.spelling(text) == "]");
+        // A break label comes before the optional value expression.
+        let labeled_break = matches!(self.header.as_slice(), [.., jump, label]
+            if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime);
+        let operand = hint
+            || labeled_break
+            || match prev {
+                None => true,
+                Some(
+                    "move" | "return" | "async" | "break" | "in" | "mut" | "const" | "pin" | "if"
+                    | "while" | "match" | "yield",
+                ) => true,
+                Some(")" | "]" | "}" | "?" | "." | "::") => false,
+                Some(_) => previous.is_some_and(|t| t.kind == TokenKind::Punctuation),
+            };
+        self.declaration_kind = match word {
+            "async" => Some(AfterParameters),
+            "||" if operand => Some(AfterParameters),
+            "|" if operand => Some(ClosureParameters),
+            _ => None,
+        };
+        self.declaration_kind.is_some()
+    }
+
+    // A named function is a declaration. A bare fn(...) can still be
+    // part of the previous result type, including through unsafe/extern.
+    fn recover_header(&mut self, t: Token) {
+        let text = self.file.text;
+        if self.function().is_some() && self.pending.is_none() && self.inline_header(t) {
+            return;
+        }
+        if t.is_name()
+            && self
+                .header
+                .last()
+                .is_some_and(|prev| prev.spelling(text) == "fn")
+        {
+            if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
+                let keyword = self.header.pop().unwrap();
+                self.declaration();
+                self.missing_body();
+                self.header.push(keyword);
+            }
+            self.declaration_kind = Some(Declaration::Function);
+            return;
+        }
+        let begins = match t.spelling(text) {
+            "enum" | "struct" | "trait" | "mod" => true,
+            // A type alias, local binding or generic argument can contain
+            // an opaque type. Only an item prefix can introduce an impl.
+            "impl" if self.angle_depth == 0 => {
+                if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
+                    // Recover a missing body, but keep a result or bound.
+                    !expects_type(text, &self.header)
+                } else {
+                    // The closing brackets of an attribute or pub(restriction)
+                    // can immediately precede the keyword.
+                    self.header.last().is_none_or(|prev| {
+                        matches!(
+                            prev.spelling(text),
+                            "pub" | "final" | "async" | "unsafe" | "]" | ")"
+                        )
+                    })
+                }
+            }
+            _ => false,
+        };
+        if begins {
+            if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
+                self.declaration();
+                self.missing_body();
+            }
+            self.declaration_kind = Some(Declaration::Container(t.span));
+        }
+    }
+
+    fn reset_header(&mut self) {
+        self.header.clear();
+        self.angle_depth = 0;
+        self.damaged_header = false;
+        self.declaration_kind = None;
+    }
+
+    fn missing_body(&mut self) {
+        if let Some(id) = self.pending.take() {
+            self.file.items[id].damaged = true;
+            self.file
+                .diagnostics
+                .push(Cause::ExpectedBody.at(self.file.items[id].name));
+        }
+        self.reset_header();
+    }
+
+    // A nested function has the same signature grammar as an outer one.
+    // In particular, a semicolon in an array length is not an item terminator.
+    fn in_signature(&self) -> bool {
+        self.function().is_none() || self.declaration_kind.is_some()
+    }
+
+    fn starts_type_arguments(&self) -> bool {
+        // In expression paths, generic arguments need an explicit ::.
+        // An ordinary comparison cannot turn the next block into a type.
+        self.in_signature()
+            || self.angle_depth != 0
+            || self
+                .header
+                .last()
+                .is_some_and(|t| t.spelling(self.file.text) == "::")
+    }
+
+    fn in_type_argument(&self) -> bool {
+        self.angle_depth > 0
+            && self.header.last().is_some_and(|t| {
+                matches!(t.spelling(self.file.text), "<" | "," | "=" | ">=" | ">>=")
+            })
+    }
+
+    fn declaration(&mut self) {
+        if self.pending.is_some() || self.declaration_kind == Some(Declaration::InlineContract) {
+            return;
+        }
+        let text = self.file.text;
+        for (i, kw) in self.header.iter().enumerate() {
+            let kind = match kw.spelling(text) {
+                "fn" => ItemKind::Function,
+                "trait" => ItemKind::Trait,
+                "impl" if self.declaration_kind == Some(Declaration::Container(kw.span)) => {
+                    ItemKind::Impl
+                }
+                "struct" => ItemKind::Struct,
+                "enum" => ItemKind::Enum,
+                "mod" => ItemKind::Module,
+                "ghost" => ItemKind::Ghost,
+                _ => continue,
+            };
+            let rest = &self.header[i + 1..];
+            let name = if kind == ItemKind::Impl {
+                impl_name(text, rest).unwrap_or(kw.span)
+            } else if let Some(name) = rest.first().filter(|t| t.is_name()) {
+                name.span
+            } else if kind == ItemKind::Ghost {
+                kw.span
+            } else {
+                continue;
+            };
+            let mut damaged = self.damaged_header || self.uncertain;
+            if kind == ItemKind::Function && !has_parameters(text, &rest[1..]) {
+                damaged = true;
+                self.file
+                    .diagnostics
+                    .push(Cause::ExpectedParameters.at(name));
+            }
+            self.pending = Some(self.file.items.len());
+            self.file.items.push(Item {
+                kind,
+                keyword: kw.span,
+                damaged,
+                name,
+                body: None,
+            });
+            break;
+        }
+    }
+
+    // A named struct or enum variant has a comma-separated field
+    // list. A trait or impl instead requires a semicolon after a ghost item.
+    fn in_named_fields(&self) -> bool {
+        match self.blocks.as_slice() {
+            [.., Block { item: Some(i), .. }] => self.file.items[*i].kind == ItemKind::Struct,
+            [.., Block { item: Some(i), .. }, Block { item: None, .. }] => {
+                self.file.items[*i].kind == ItemKind::Enum
+            }
+            _ => false,
+        }
+    }
+
+    fn open(&mut self, open: Token) {
+        let text = self.file.text;
+        if self.declaration_kind == Some(Declaration::InlineContract)
+            && let Some(owner) = self.function()
+            && let Some(intro) = Introducer::clause(text, &self.header)
+        {
+            self.guest(open, owner, intro);
+            self.reset_header();
+            self.declaration_kind = Some(Declaration::InlineContract);
+            return;
+        }
+        self.declaration();
+        if let Some(id) = self.pending {
+            let item = &self.file.items[id];
+            let intro = match item.kind {
+                ItemKind::Function => Introducer::clause(text, &self.header),
+                ItemKind::Ghost => Some(Introducer::new(
+                    RegionKind::Ghost,
+                    item.keyword,
+                    (item.name != item.keyword).then_some(item.name),
+                    false,
+                )),
+                _ => None,
+            };
+            if let Some(intro) = intro {
+                let field = item.kind == ItemKind::Ghost && self.in_named_fields();
+                self.guest(open, item.name, intro);
+                if field {
+                    // The last field may end at the closing brace, without a comma.
+                    self.pending = None;
+                }
+                self.reset_header();
+                return;
+            }
+        }
+        if let (Some(owner), [.., name, bang]) = (self.function(), self.header.as_slice())
+            && name.spelling(text) == "prove"
+            && bang.spelling(text) == "!"
+        {
+            self.guest(
+                open,
+                owner,
+                Introducer::new(RegionKind::Proof, name.span, None, false),
+            );
+            self.reset_header();
+            return;
+        }
+
+        let item = self.pending.take();
+        let function = item
+            .map(|i| &self.file.items[i])
+            .filter(|item| item.kind == ItemKind::Function)
+            .map(|item| item.name);
+        let parent = self.function();
+        let check_body = parent.is_none() && function.is_some();
+        self.blocks.push(Block {
+            open: open.span,
+            item,
+            function: function.or(parent),
+            region_start: self.file.regions.len(),
+            check_body,
+            host_depth: self.cursor.depth() - 1,
+        });
+        self.reset_header();
+    }
+
+    fn close(&mut self, t: Token) {
+        if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
+            self.declaration();
+            self.missing_body();
+        }
+        self.reset_header();
+        self.pending = None;
+        let Some(block) = self.blocks.pop() else {
+            self.file
+                .diagnostics
+                .push(Cause::UnexpectedBrace.at(t.span));
+            return;
+        };
+        if !self.cursor.finish_group(block.host_depth) {
+            self.file
+                .diagnostics
+                .push(Cause::UnbalancedGroup.at(block.open));
+        }
+        let body = &self.file.text[block.open.end() as usize..t.span.end() as usize];
+        if block.check_body
+            && let Err(cause) = check_host(body, self.nesting - block.host_depth, false)
+        {
+            self.uncertain = true;
+            if let Some(id) = block.item {
+                self.file.items[id].damaged = true;
+            }
+            self.file.diagnostics.push(cause.at(block.open));
+            self.damage_since(block.region_start);
+            return;
+        }
+        if let Some(id) = block.item {
+            self.file.items[id].body = Some(
+                Span::checked(
+                    self.file.text,
+                    block.open.start() as usize,
+                    t.span.end() as usize,
+                )
+                .unwrap(),
+            );
+        }
+    }
+
+    fn damage_since(&mut self, start: usize) {
+        for region in &mut self.file.regions[start..] {
+            region.damaged = true;
+        }
+    }
+
+    fn guest(&mut self, open: Token, owner: Span, intro: Introducer) {
+        let text = self.file.text;
+        let host_depth = self.cursor.depth() - 1;
+        let start = open.span.end();
+        let Location { line_start, column } = self.location;
+        let first = self.file.tokens.len();
+        let before = self.cursor.diagnostics().len();
+        let mut depth = 1usize;
+        let mut end = text.len() as u32;
+        let mut closed = false;
+        let mut stray = false;
+        let mut previous_depth = self.cursor.depth();
+        while let Some(token) = self.next(Language::EmbeddedAntt) {
+            if token.kind == TokenKind::Eof {
+                break;
+            }
+            if token.kind != TokenKind::Punctuation {
+                continue;
+            }
+            let word = token.spelling(text);
+            let remaining = self.cursor.depth();
+            if matches!(word, ")" | "]" | "}" | "⦄") && remaining >= previous_depth {
+                stray = true;
+            }
+            previous_depth = remaining;
+            match word {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = token.span.start();
+                        closed = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let balanced = self.cursor.finish_group(host_depth) && !stray;
+        let interior = Span::checked(text, start as usize, end as usize).unwrap();
+        let body = &text[start as usize..end as usize];
+        let mut damaged = self.uncertain
+            || before != self.cursor.diagnostics().len()
+            || self.pending.is_some_and(|id| self.file.items[id].damaged);
+        // When Rattle skips an item inside a body it counts all three
+        // bracket families. A proof expression is only in the outer scan.
+        let nested = self.function().is_some() && self.pending.is_some();
+        let cause = if !closed && !damaged {
+            Some(Cause::UnclosedBrace)
+        } else if closed
+            && nested
+            && let Err(cause) = check_host(
+                &text[start as usize..=end as usize],
+                self.nesting - host_depth,
+                true,
+            )
+        {
+            Some(cause)
+        } else if closed && !balanced {
+            Some(Cause::UnbalancedGuest)
+        } else if body.contains(['\r', '\n']) && !body.starts_with(['\r', '\n']) {
+            Some(Cause::ExpectedLineBreak)
+        } else {
+            None
+        };
+        if let Some(cause) = cause {
+            damaged = true;
+            self.file.diagnostics.push(cause.at(open.span));
+        }
+        self.file.regions.push(Region {
+            kind: intro.kind,
+            keyword: intro.keyword,
+            owner,
+            name: intro.name,
+            starred: intro.starred,
+            interior,
+            line_start,
+            column,
+            damaged,
+            tokens: first..self.file.tokens.len() - 1,
+        });
+    }
+}
+
+// Generic syntax can split a joint punctuation token, including a
+// closing angle joined to the assignment of a default argument.
+fn angle_change(word: &str) -> isize {
+    match word {
+        "<" => 1,
+        "<<" => 2,
+        ">" | ">=" => -1,
+        ">>" | ">>=" => -2,
+        _ => 0,
+    }
+}
+
+// The header retains only the delimiters of parenthesized groups.
+// A tuple result or Fn() bound cannot supply the function's parameters.
+fn has_parameters(text: &str, after_name: &[Token]) -> bool {
+    let mut words = after_name.iter().map(|t| t.spelling(text)).peekable();
+    if words.next_if_eq(&"<").is_some() {
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some(word) = words.next() else {
+                return false;
+            };
+            let Some(next) = depth.checked_add_signed(angle_change(word)) else {
+                return false;
+            };
+            if next == 0 && word.ends_with('=') {
+                return false;
+            }
+            depth = next;
+        }
+    }
+    words.next() == Some("(") && words.next() == Some(")")
+}
+
+// After 'for', a lifetime list introduces a binder. A type projection
+// like '<T as Trait>::Item' starts with a type instead.
+fn lifetime_list(text: &str, tokens: &[Token]) -> bool {
+    let [open, first, ..] = tokens else {
+        return false;
+    };
+    open.spelling(text) == "<" && (first.kind == TokenKind::Lifetime || first.spelling(text) == ">")
+}
+
+fn impl_name(text: &str, tokens: &[Token]) -> Option<Span> {
+    let mut args = 0usize;
+    let mut name = None;
+    let mut anonymous = false;
+    for (i, t) in tokens.iter().enumerate() {
+        let word = t.spelling(text);
+        args = args.saturating_add_signed(angle_change(word));
+        if args != 0 {
+            continue;
+        }
+        match word {
+            // Neither the optional impl alias nor a bound names the target.
+            "where" | "as" => break,
+            "for" if lifetime_list(text, &tokens[i + 1..]) => {}
+            "for" => {
+                name = None;
+                anonymous = false;
+            }
+            // A trait bound or a function's result cannot name the type.
+            "fn" | "->" | "dyn" | "impl" => {
+                name = None;
+                anonymous = true;
+            }
+            "mut" | "const" | "_" | "!" => name = None,
+            _ if !anonymous && t.is_name() => name = Some(t.span),
+            _ => {}
+        }
+    }
+    name
+}
+
+// The outer skip pass checks braces under Rattle rules, even across a
+// prove! or nested clause. In this pass r#" can start inside a word.
+// Restrict the scan to the proposed body so malformed text cannot force
+// repeated searches over the remaining file.
+fn check_host(mut tail: &str, limit: usize, all_brackets: bool) -> Result<(), Cause> {
+    use crate::tokens::Scan;
+    let mut depth = 1usize;
+    while !tail.is_empty() {
+        let n = match tail.as_bytes()[0] {
+            b if b == b'{' || all_brackets && matches!(b, b'(' | b'[') => {
+                if depth >= limit {
+                    return Err(Cause::NestingLimit);
+                }
+                depth += 1;
+                1
+            }
+            b if b == b'}' || all_brackets && matches!(b, b')' | b']') => {
+                if depth == 1 {
+                    return if tail.len() == 1 {
+                        Ok(())
+                    } else {
+                        Err(Cause::BodyBoundary)
+                    };
+                }
+                depth -= 1;
+                1
+            }
+            b'/' | b'"' | b'\'' => match crate::rattle_lexer::scan(tail, limit - depth) {
+                Scan::Leaf(_, n) => n,
+                Scan::Damage(Cause::UnterminatedCharacter, _) => 1,
+                Scan::TooDeep(_) => return Err(Cause::NestingLimit),
+                _ => return Err(Cause::BodyBoundary),
+            },
+            b'r' if matches!(tail.as_bytes().get(1), Some(b'"' | b'#')) => {
+                match crate::rattle_lexer::scan(tail, limit - depth) {
+                    Scan::Leaf(TokenKind::StringLiteral, n) => n,
+                    Scan::Damage(_, _) => return Err(Cause::BodyBoundary),
+                    _ => 1,
+                }
+            }
+            _ => tail.chars().next().unwrap().len_utf8(),
+        };
+        tail = &tail[n..];
+    }
+    Err(Cause::BodyBoundary)
+}

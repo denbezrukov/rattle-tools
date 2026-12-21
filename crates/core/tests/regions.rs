@@ -1,0 +1,1019 @@
+use rattle_tools_core::{ItemKind, Limits, RattleFile, RegionKind, Span, TokenKind, parse_rattle};
+
+const CALLER: &str = include_str!("../../../fixtures/m1/a/src/lib.rt");
+
+fn part(text: &str, span: Span) -> &str {
+    &text[span.start() as usize..span.end() as usize]
+}
+
+fn lossless(text: &str, file: &RattleFile<'_>) {
+    let mut next = 0;
+    for t in file.tokens() {
+        assert_eq!(t.span.start(), next);
+        assert_eq!(part(text, t.span).is_empty(), t.kind == TokenKind::Eof);
+        next = t.span.end();
+    }
+    assert_eq!(next as usize, text.len());
+    assert_eq!(file.tokens().last().unwrap().kind, TokenKind::Eof);
+    for r in file.regions() {
+        let start = r.interior.start() as usize;
+        assert_eq!(text.as_bytes()[start - 1], b'{');
+        if !r.damaged {
+            assert_eq!(text.as_bytes()[r.interior.end() as usize], b'}');
+        }
+        let line = &text[r.line_start as usize..start];
+        assert!(!line.contains(['\n', '\r']));
+        assert_eq!(line.chars().count(), r.column as usize);
+    }
+}
+
+fn clean(text: &str) -> RattleFile<'_> {
+    let file = parse_rattle(text, Limits::default());
+    lossless(text, &file);
+    assert_eq!(file.diagnostics(), [], "{text}");
+    assert!(file.regions().iter().all(|r| !r.damaged));
+    file
+}
+
+#[test]
+fn clause_ownership() {
+    let file = clean(CALLER);
+    let functions: Vec<_> = file
+        .items()
+        .iter()
+        .filter(|item| item.kind == ItemKind::Function)
+        .map(|item| (part(CALLER, item.name), item.body.is_some()))
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            ("score", false),
+            ("best", true),
+            ("max", true),
+            ("new", true),
+            ("count", true),
+            ("ready", true),
+            ("pause", true),
+        ]
+    );
+    assert_eq!(
+        part(CALLER, file.items().last().unwrap().body.unwrap()),
+        "{}"
+    );
+    assert_eq!(
+        file.items()
+            .iter()
+            .filter(|i| i.kind == ItemKind::Impl)
+            .count(),
+        2
+    );
+    assert!(
+        file.items()
+            .iter()
+            .any(|i| i.kind == ItemKind::Trait && part(CALLER, i.name) == "Score")
+    );
+    assert_eq!(file.regions().len(), 11);
+    for (name, start, end) in [("best", 358, 427), ("max", 722, 751)] {
+        let r = file
+            .regions()
+            .iter()
+            .find(|r| part(CALLER, r.owner) == name && r.kind == RegionKind::Ensures)
+            .unwrap();
+        assert_eq!((r.interior.start(), r.interior.end()), (start, end));
+        assert!(part(CALLER, r.interior).contains("specs.larger"));
+    }
+}
+
+#[test]
+fn embedded_delimiters() {
+    for interior in [
+        "\n a {- 6\" -} -- \" }} requires { False\n",
+        " P a--b ",
+        " P {- a -- b {- } -} -} ",
+        "\n P (--}\n) ",
+        " \"}\\\"\" b'}' b'\\'' x' «}» ",
+        " a // b ",
+        "b'",
+        "\n b' -- }\n ",
+        "\n b'\\ -- }\n ",
+        "\n (b')-- }\n ",
+        "\n x.b'\"' {- \" -- -} }\n ",
+        "\n ..-- }\n ",
+        "{![ x ]!}",
+        "\r\n  a\r\n",
+        "\r x\r",
+        "",
+        "  🦀 ",
+    ] {
+        let text = format!("fn x() ensures {{{interior}}} {{}} fn next() {{}}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1);
+        assert_eq!(part(&text, file.regions()[0].interior), interior);
+        assert_eq!(part(&text, file.items()[1].name), "next");
+    }
+    for text in ["fn f() ensures { x\n y };", "fn f() requires { \r\n x };"] {
+        let file = parse_rattle(text, Limits::default());
+        assert_eq!(file.diagnostics()[0].code, "syntax.expectedLineBreak");
+        assert_eq!(part(text, file.diagnostics()[0].span), "{");
+        assert!(file.regions()[0].damaged);
+    }
+}
+
+#[test]
+fn clauses_start_in_grammar_context() {
+    let src = "struct spec {} impl<T> always {} fn f() -> &'a mut a::spec {} \
+        fn g() -> &'a spec {} fn h() -> spec spec { a } requires* { b } ensures sum { c } \
+        ghost limit: { ℕ } {}";
+    let file = clean(src);
+    let regions = file.regions();
+    assert_eq!(regions.len(), 4);
+    assert!(regions.iter().all(|r| part(src, r.owner) == "h"));
+    assert_eq!(regions[0].kind, RegionKind::Spec);
+    assert!(regions[1].starred);
+    assert_eq!(part(src, regions[2].name.unwrap()), "sum");
+    assert_eq!(part(src, regions[3].name.unwrap()), "limit");
+    assert!(clean("fn spec() -> spec {}").regions().is_empty());
+    assert!(
+        clean("fn f(){ let spec = S {}; m!{ fn x() ensures { fake } {} } }")
+            .regions()
+            .is_empty()
+    );
+    let generic = clean("fn f<const N: usize>() -> A<{ N }, { 1 }> where T: B, ensures { x } {}");
+    assert_eq!(generic.regions().len(), 1);
+}
+
+#[test]
+fn body_and_guest_must_agree() {
+    let text = "fn f() { prove! { b'}' } } fn after() {}";
+    let file = clean(text);
+    assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+    assert_eq!(part(text, file.regions()[0].interior), " b'}' ");
+    let text = "fn f() { prove! { {- } -} x } }";
+    assert!(
+        !parse_rattle(text, Limits::default())
+            .diagnostics()
+            .is_empty()
+    );
+    let good = clean("fn f() ensures { {- } -} x } {}");
+    assert_eq!(good.regions().len(), 1);
+    let raw = "fn f() { xr#\"x\" } \"# } fn tail() {}";
+    let file = parse_rattle(raw, Limits::default());
+    assert!(
+        !file.diagnostics().is_empty(),
+        "a mismatched skipped body cannot be trusted"
+    );
+}
+
+#[test]
+fn damage_and_limits_preserve_the_stream() {
+    for end in 0..=CALLER.len() {
+        if let Some(prefix) = CALLER.get(..end) {
+            let file = parse_rattle(prefix, Limits::default());
+            lossless(prefix, &file);
+        }
+    }
+    for limits in [
+        Limits {
+            max_tokens: 5,
+            ..Limits::default()
+        },
+        Limits {
+            max_nesting: 1,
+            ..Limits::default()
+        },
+    ] {
+        let text = "fn f() ensures { (x) } {}";
+        let file = parse_rattle(text, limits);
+        assert!(
+            file.diagnostics()
+                .iter()
+                .any(|d| d.code == "resource.limit")
+        );
+        lossless(text, &file);
+    }
+    let text = "fn f() ensures { x } {} fn g() ensures {a";
+    let file = parse_rattle(text, Limits::default());
+    assert!(!file.diagnostics().is_empty());
+    assert!(!file.regions()[0].damaged);
+    assert!(file.regions()[1].damaged);
+}
+
+#[test]
+fn body_after_where_and_adjacent_fields() {
+    let text = "fn f<T>() where T: Copy, {} struct S { ghost a: { T }, ghost b: { U }, }";
+    let file = clean(text);
+    assert_eq!(part(text, file.items()[0].body.unwrap()), "{}");
+    assert_eq!(
+        file.regions()
+            .iter()
+            .map(|r| part(text, r.owner))
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    let text = "ghost x: { T } = { v }; ghost { from M use f };";
+    let file = clean(text);
+    assert_eq!(file.regions().len(), 3);
+    for reg in file.regions() {
+        assert_eq!(part(text, reg.keyword), "ghost");
+    }
+}
+
+#[test]
+fn optional_clause_name_can_itself_be_spec() {
+    let text = "fn f() ensures spec { x } requires* always { y } {}";
+    let file = clean(text);
+    let regions = file.regions();
+    assert_eq!(regions[0].kind, RegionKind::Ensures);
+    assert_eq!(part(text, regions[0].name.unwrap()), "spec");
+    assert_eq!(regions[1].kind, RegionKind::Requires);
+    assert!(regions[1].starred);
+    assert_eq!(part(text, regions[1].name.unwrap()), "always");
+}
+
+#[test]
+fn nested_proof_and_recovered_next_header() {
+    let file = clean("fn f(){ call(prove! { ok }); use_it!(prove! { fake }); }");
+    assert_eq!(file.regions().len(), 1);
+    assert_eq!(part(file.text(), file.regions()[0].interior), " ok ");
+    for prefix in [
+        "fn broken() ensures { v }",
+        "fn broken() { call( }",
+        "fn broken() ensures { (x } {}",
+    ] {
+        let text = format!("{prefix} fn next() ensures {{ ok }} {{}}");
+        let file = parse_rattle(
+            &text,
+            Limits {
+                max_nesting: 2,
+                ..Limits::default()
+            },
+        );
+        assert!(!file.diagnostics().is_empty(), "{prefix}");
+        assert!(
+            !file
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "resource.limit")
+        );
+        let last = file.regions().last().unwrap();
+        assert_eq!(part(&text, last.owner), "next");
+        assert!(!last.damaged);
+    }
+    assert_eq!(
+        parse_rattle("fn missing()", Limits::default()).diagnostics()[0].code,
+        "syntax.expectedBody"
+    );
+}
+
+#[test]
+fn malformed_header_cannot_claim_a_guest() {
+    for text in ["fn f ensures { x } {}", "fn f(] ensures { x } {}"] {
+        let file = parse_rattle(text, Limits::default());
+        assert!(!file.diagnostics().is_empty(), "{text}");
+        assert!(file.regions().iter().all(|r| r.damaged), "{text}");
+    }
+    let file = clean("fn f(){ m::prove! { fake } }");
+    assert!(file.regions().is_empty());
+}
+
+#[test]
+fn original_scalar_column_and_paired_guest_leaves() {
+    let text = "// 🦀\r\nfn f() /* λ🦀 */ ensures { x } {}";
+    let file = clean(text);
+    let r = &file.regions()[0];
+    assert_eq!(r.line_start, 9);
+    assert_eq!(
+        r.column,
+        "fn f() /* λ🦀 */ ensures {".chars().count() as u32
+    );
+    let guest = file.tokens()[r.token_range()]
+        .iter()
+        .map(|t| part(text, t.span))
+        .collect::<String>();
+    assert_eq!(guest, " x ");
+}
+
+#[test]
+fn contextual_words_in_reference_types_and_bounds() {
+    for head in [
+        "-> &&spec",
+        "-> &'a &spec",
+        "-> &pin mut spec",
+        "-> spec where T: ?spec",
+        "-> fn() -> spec",
+        "-> impl Fn() -> spec",
+        "-> &spec where T: ?always",
+    ] {
+        let text = format!("fn f() {head} {{ specs.x }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ specs.x }");
+        let text = format!("fn f() {head} spec {{ specs.x }} {{}}");
+        let file = clean(&text);
+        let [r] = file.regions() else {
+            panic!("{text}")
+        };
+        assert_eq!(r.keyword.start() as usize, text.rfind("spec {").unwrap());
+        assert_eq!(r.name, None);
+    }
+}
+
+#[test]
+fn a_new_item_does_not_supply_the_previous_body() {
+    for first in ["fn f()", "fn f() ensures { x }"] {
+        for next in [
+            "fn g() ensures { specs.x } {}",
+            "pub struct S {}",
+            "impl S {}",
+            "trait S {}",
+            "mod g {}",
+            "pub async fn g() {}",
+        ] {
+            let text = format!("{first} {next}");
+            let file = parse_rattle(&text, Limits::default());
+            assert!(
+                file.diagnostics()
+                    .iter()
+                    .any(|d| d.code == "syntax.expectedBody"),
+                "{text}"
+            );
+            assert_eq!(file.items().len(), 2, "{text}");
+            assert!(file.items()[0].body.is_none());
+            assert_eq!(part(&text, file.items()[1].body.unwrap()), "{}");
+            for r in file
+                .regions()
+                .iter()
+                .filter(|r| part(&text, r.interior).contains("specs.x"))
+            {
+                assert_eq!(part(&text, r.owner), "g");
+            }
+        }
+    }
+    for text in [
+        "fn f() -> unsafe fn(u8) -> u8 {}",
+        "fn f<T: Fn()>() -> impl T {}",
+        "fn f() -> extern \"C\" fn() {}",
+        "fn f() -> fn() -> fn() {}",
+        "fn f() -> X where T: Fn(fn()) {}",
+    ] {
+        assert_eq!(clean(text).items().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn uncertain_host_suffix_is_not_a_source_of_jumps() {
+    for s in ["{", "\"", "/*"] {
+        let text = format!(
+            "fn before() ensures {{ ok }} {{}} fn f() {{ prove! {{ {{- {s} -}} x }} }} fn g() ensures {{ specs.x }} {{}}"
+        );
+        let file = parse_rattle(&text, Limits::default());
+        assert!(
+            file.diagnostics()
+                .iter()
+                .any(|d| d.code == "syntax.bodyBoundary"),
+            "{text}"
+        );
+        assert!(!file.regions()[0].damaged);
+        assert!(file.regions()[1..].iter().all(|r| r.damaged), "{text}");
+    }
+    for bracket in ["(", ")", "[", "]"] {
+        let text = format!("fn f() {{ fn g() ensures {{ {{- {bracket} -}} specs.x }} {{}} }}");
+        let file = parse_rattle(&text, Limits::default());
+        assert!(file.regions()[0].damaged, "{text}");
+    }
+    clean("fn f() { prove! { {- ( -} specs.x } }");
+}
+
+#[test]
+fn unpaired_closers_do_not_establish_a_site() {
+    for text in [
+        "fn f()) ensures { specs.x } {}",
+        "fn f() ensures {x)} {}",
+        "fn f() ensures {x([)])} {}",
+        "fn f() ensures { ] } {}",
+        "fn f() ensures { specs.x ] } {}",
+    ] {
+        let file = parse_rattle(text, Limits::default());
+        assert!(!file.diagnostics().is_empty(), "{text}");
+        assert!(file.regions().iter().all(|r| r.damaged), "{text}");
+    }
+    // In the surface language x] is one name segment. Only the
+    // freestanding bracket in the previous case closes a group.
+    clean("fn f() ensures { M.] } {}");
+    clean("fn f() ensures { specs.x] } {}");
+}
+
+#[test]
+fn nested_refusal_keeps_only_validated_regions() {
+    for tail in [
+        "prove! { «a{{}}b» } }",
+        "prove! { «a/* /* */ */b» } }",
+        "prove! { specs.x } ((((",
+    ] {
+        let text = format!("fn ok() spec {{ ok }} {{}} fn f() {{ {tail}");
+        if tail.ends_with('}') {
+            clean(&text);
+        }
+        let file = parse_rattle(
+            &text,
+            Limits {
+                max_nesting: 3,
+                ..Limits::default()
+            },
+        );
+        lossless(&text, &file);
+        assert!(
+            file.diagnostics()
+                .iter()
+                .any(|d| d.code == "resource.limit"),
+            "{text}"
+        );
+        assert!(
+            !file
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "syntax.bodyBoundary"),
+            "{text}"
+        );
+        assert!(!file.regions()[0].damaged);
+        assert!(file.regions()[1].damaged);
+    }
+}
+
+#[test]
+fn macro_types_do_not_consume_signatures() {
+    for ty in ["m!()", "t::m!{x}", "T<m![]>"] {
+        let text = format!("fn f() -> {ty} ensures {{ specs.x }} {{ x }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1);
+        assert_eq!(file.items().len(), 1);
+        assert_eq!(file.regions().len(), 1);
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+    let file = clean("fn f() { return !{ prove! { specs.x }; true }; }");
+    assert_eq!(file.regions().len(), 1);
+    let file = parse_rattle("trait S { fn f() ensures { x } }", Limits::default());
+    assert_eq!(file.diagnostics()[0].code, "syntax.expectedBody");
+    assert!(file.items()[1].damaged);
+}
+
+#[test]
+fn final_ghost_field_has_an_optional_comma() {
+    for comma in ["", ","] {
+        let fields = format!("pin a: A, pub ghost b: {{ x }}{comma}");
+        for text in [
+            format!("struct B {{ {fields} }}"),
+            format!("enum E {{ A, B {{ {fields} }} }}"),
+            format!("struct A(pub (u8, u8)); struct B {{ {fields} }} struct C<T>(T) where T: D;"),
+        ] {
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1);
+            assert_eq!(part(&text, file.regions()[0].owner), "b");
+        }
+    }
+    for text in ["trait S { ghost x: { T } }", "impl S { ghost x = { y } }"] {
+        let file = parse_rattle(text, Limits::default());
+        assert_eq!(file.diagnostics()[0].code, "syntax.expectedBody");
+    }
+}
+
+#[test]
+fn result_type_can_borrow_an_opaque_type() {
+    for ty in [
+        "&'a impl T",
+        "&&'a impl T",
+        "&'a mut impl T",
+        "&'a pin mut spec",
+        "&pin const spec",
+        "&'a pin const impl T",
+        "&&'a mut spec",
+    ] {
+        for clause in ["", "ensures { specs.x }"] {
+            let text = format!("fn f<'a>() -> {ty} {clause} {{ body }}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ body }");
+            assert_eq!(
+                file.regions().len(),
+                usize::from(!clause.is_empty()),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_signature_groups_belong_to_the_declaration() {
+    for signature in [
+        "fn g(x: [u8; 3])",
+        "fn g(x: fn([u8; 4]))",
+        "fn g(x: fn() -> [u8; 4]) -> [u8; 3]",
+        "fn g<#[allow(a)] T>(x: [T; 10])",
+        "fn g(x: [u8; { 3 }])",
+        "fn g<T>() where T: Fn([u8; 3])",
+    ] {
+        let text = format!("fn f() {{ {signature} ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert_eq!(part(&text, file.items()[1].body.expect(&text)), "{}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "g");
+    }
+}
+
+#[test]
+fn comparisons_cannot_hide_braced_expressions() {
+    for op in ["<", ">", "==", "<=", "&&", "< b && c <"] {
+        let text = format!("fn f() {{ foo(a {op} b, {{ prove! {{ specs.x }}; true }}); }}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn nested_macro_type_and_proof_use_different_grammars() {
+    let text = "fn outer() { fn g() -> prove!{Ty} ensures { specs.x } { prove!{ ok }; value } }";
+    let file = clean(text);
+    assert_eq!(file.macro_groups().len(), 1);
+    let [clause, proof] = file.regions() else {
+        panic!("{:?}", file.regions())
+    };
+    assert_eq!(clause.kind, RegionKind::Ensures);
+    assert_eq!(proof.kind, RegionKind::Proof);
+    assert_eq!(part(text, proof.owner), "g");
+    assert_eq!(proof.owner, clause.owner);
+}
+
+#[test]
+fn const_parameter_defaults_do_not_own_item_bodies() {
+    for wrapper in ["@", "fn outer() { @ }", "mod m { @ }"] {
+        for decl in [
+            "struct S<const N: usize = { 3 }> { field: [u8; N] }",
+            "struct S<const N: usize = { 3 }> { ghost n: { Nat } }",
+            "struct S<const N: usize = { 1 + { 2 } }> { field: T }",
+            "struct S<const N: T<U>={ 3 }> { field: T }",
+            "struct S<const N: T<U<V>>={ 3 }> { field: T }",
+            "enum S<const N: usize = { 3 }> { A, B }",
+            "trait S<const N: usize = { 3 }> { fn g(); }",
+            "fn S<const N: usize = { 3 }>() ensures { specs.x } { body }",
+            "struct S<T: A<<B as C>::D, { 3 }>> { field: T }",
+        ] {
+            let text = wrapper.replace('@', decl);
+            let f = clean(&text);
+            let item = f
+                .items()
+                .iter()
+                .find(|i| part(&text, i.name) == "S")
+                .expect(&text);
+            let body = part(&text, item.body.expect(&text));
+            assert!(decl.ends_with(body), "{text}: {body}");
+            assert!(body.starts_with("{ "), "{text}");
+            assert_eq!(
+                f.regions().len(),
+                usize::from(decl.contains("ghost") || decl.contains("ensures")),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_lifetime_bounds_allow_contracts() {
+    for ty in [
+        "impl T + 'a",
+        "dyn T + 'static",
+        "&'a dyn T + 'a",
+        "impl T + 'a + 'b",
+        "impl T where 'b: 'a",
+        "impl T where U: 'a",
+    ] {
+        for clause in [
+            "requires",
+            "ensures",
+            "spec",
+            "always",
+            "total_if",
+            "panics_only_if result",
+        ] {
+            let text = format!("fn f<'a, 'b>() -> {ty} {clause} {{ specs.x }} {{ body }}");
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), " specs.x ");
+            assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ body }");
+        }
+    }
+    for ty in [
+        "&'a spec",
+        "&&'a spec",
+        "&'static spec",
+        "impl for<'a> spec",
+        "impl T + for<'a,'b> spec",
+    ] {
+        let text = format!("fn f() -> {ty} {{ body }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ body }");
+    }
+}
+
+#[test]
+fn contracts_on_closures_and_async_blocks_stay_with_the_enclosing_item() {
+    for head in [
+        "move |queue|",
+        "|a: u8, &b| -> u8",
+        "async move |q|",
+        "||",
+        "async",
+        "async move",
+        "|a: [u8; 3]| -> [u8; 3]",
+        "|| -> impl T",
+    ] {
+        let text = format!(
+            "fn visit() {{ spawn({head} requires cond {{ specs.ok the-fn f }} ensures {{ specs.done }} {{ x }}); }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 2, "{text}");
+        for r in file.regions() {
+            assert_eq!(part(&text, r.owner), "visit");
+        }
+        assert_eq!(
+            part(&text, file.regions()[0].interior),
+            " specs.ok the-fn f "
+        );
+    }
+    let file = clean("fn f(){ let x = || ghost z: { T } ensures { specs.x } { 0 }; }");
+    assert_eq!(file.regions().len(), 2);
+    assert_eq!(file.items().len(), 1);
+}
+
+#[test]
+fn closures_do_not_hide_an_ordinary_expression_or_declaration() {
+    for text in [
+        "fn f(){ let g = |x| call(prove! { specs.x }); }",
+        "fn f(){ let g = || (prove! { specs.x }); }",
+        "fn f(){ async fn g() ensures { specs.x } {} }",
+        "fn f(){ let g = async { prove! { specs.x }; }; }",
+    ] {
+        assert_eq!(clean(text).regions().len(), 1, "{text}");
+    }
+    for text in [
+        "fn f(){ let x = a || spec { field: false }; }",
+        "fn f(){ let x = a | b | spec { field: false }; }",
+        "fn f(){ let x = || call(spec { field: true }); }",
+    ] {
+        assert!(clean(text).regions().is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn patterns_after_record_braces_are_not_closures() {
+    for s in [
+        "let (A { value, .. } | B(value)) = x;",
+        "match x { Some((_, A { .. } | B(_))) => false, _ => true }",
+        "match x { Some(A { .. } | B { .. } | C) => false, _ => true }",
+    ] {
+        let text = format!("fn f() {{ {s} }}");
+        assert!(clean(&text).regions().is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn closure_contracts_survive_patterns_prefixes_and_hints() {
+    for head in [
+        "|S { x }|",
+        "|S { a: Inner { x } }|",
+        "|(a, b), S { x }, [c, ..]|",
+        "#[inline] |x|",
+        "#[cold] #[allow(unused)] |x|",
+        "&|x|",
+        "&mut |x|",
+        "|| |x|",
+        "|y| |x|",
+        "|| ||",
+        "async move |S { x }|",
+    ] {
+        let text = format!("fn f() {{ let g = {head} ensures {{ specs.x }} {{ body }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+        assert_eq!(file.regions()[0].kind, RegionKind::Ensures);
+    }
+}
+
+#[test]
+fn contextual_callees_in_a_closure_do_not_hide_proof_arguments() {
+    for head in ["||", "move |x|", "async move |x|"] {
+        for callee in [
+            "spec",
+            "spec /* note */",
+            "always",
+            "total_if",
+            "panics_only_if",
+            "canceled",
+            "spec.method",
+            "spec::item",
+            "spec * call",
+            "for x in iter",
+        ] {
+            let body = if callee.starts_with("for ") {
+                " {}"
+            } else {
+                ""
+            };
+            let text = format!(
+                "fn f() {{ let g = {head} {callee}(x, {{ prove! {{ specs.x }}; true }}){body}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        }
+    }
+}
+
+#[test]
+fn leading_pattern_bars_do_not_hide_guards_or_initializers() {
+    for pattern in [
+        "| Some(x)",
+        "| A { x }",
+        "| A { x } | B(x)",
+        "Some(| A(x))",
+        "Some((a, | B(x)))",
+        "[| A { x }]",
+    ] {
+        for (expr, kind) in [
+            ("q(x, { prove! { specs.x }; true })", RegionKind::Proof),
+            ("q(|| ensures { specs.x } { true })", RegionKind::Ensures),
+        ] {
+            let text = format!("fn f() {{ match v {{ {pattern} if {expr} => x, _ => 0 }} }}");
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, kind);
+            assert_eq!(part(&text, file.regions()[0].owner), "f");
+        }
+    }
+    for (head, end) in [
+        ("let (| A(x), y) =", ";"),
+        ("if let [| A(x)] =", "{}"),
+        ("for (| A(x),) in", "{}"),
+    ] {
+        let text = format!("fn f() {{ {head} q({{ prove! {{ specs.x }}; v }}) {end} }}");
+        assert_eq!(clean(&text).regions().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn cast_of_a_contextual_name_does_not_hide_a_proof() {
+    for name in [
+        "value",
+        "spec",
+        "always",
+        "canceled",
+        "total_if",
+        "panics_only_if",
+    ] {
+        for cast in ["as usize", "/* c */ as fn(u8) -> u8", "as *const u8"] {
+            let text = format!(
+                "fn f() {{ let g = || {name} {cast} + q({{ prove! {{ specs.x }}; 1 }}); }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        }
+    }
+    for label in ["as_value", "r#as", "sum", "spec"] {
+        let text = format!("fn f() {{ let g = || spec {label} {{ specs.x }} {{ true }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].name.unwrap()), label);
+    }
+}
+
+#[test]
+fn only_the_functions_own_parameters_establish_ownership() {
+    for head in [
+        "f<T: Fn()>",
+        "f -> (u8)",
+        "f<T> where T: Fn()",
+        "f<T: Fn((u8,))> -> fn()",
+        "f<const K: usize = { count() }>",
+        "f<T: Outer<Inner<fn()>>>",
+        "f<T: Fn()>(]",
+    ] {
+        let text =
+            format!("fn {head} ensures {{ specs.bad }} {{}} fn next() ensures {{ specs.ok }} {{}}");
+        let file = parse_rattle(&text, Limits::default());
+        lossless(&text, &file);
+        assert!(
+            file.diagnostics().iter().any(
+                |d| d.code == "syntax.expectedParameters" || d.code == "syntax.unbalancedGroup"
+            ),
+            "{text}"
+        );
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert!(file.items()[0].damaged, "{text}");
+        assert!(!file.items()[1].damaged, "{text}");
+        assert_eq!(file.regions().len(), 2, "{text}");
+        assert!(file.regions()[0].damaged, "{text}");
+        assert!(!file.regions()[1].damaged, "{text}");
+    }
+
+    for head in [
+        "f()",
+        "f<T: Fn()>()",
+        "f<T: Fn() -> u8>(t: T) -> (u8)",
+        "f<T: Outer<Inner<fn()>>>()",
+        "f<T: Outer<u8>=U>()",
+        "f<T: Outer<Inner<u8>>=U>()",
+        "f<T: Fn(),const K: usize = { count() }>()",
+        "f<T /*x*/> /*x*/ () -> fn()",
+    ] {
+        let text = format!("fn {head} ensures {{ specs.ok }} {{}}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn impl_name_uses_the_implemented_type_outside_generics() {
+    for head in [
+        "<T: Trait> Wrapper<<T as Trait>::Output>",
+        "<T: Trait> Wrapper< <T as Trait>::Output >",
+        "<T: Trait> Wrapper<T::Output>",
+        "<T: Trait> Outer<<T as Trait>::Output> for crate::Wrapper<T>",
+        "<T: Trait<U>=V> Wrapper<T>",
+        "<T: Trait<Inner<U>>=V> Wrapper<T>",
+        "<T> Outer for &mut Wrapper<T> where T: Trait",
+        "Outer for *const Wrapper as Alternate",
+        "Outer for Wrapper as Alternate",
+        "<T> Outer for <T as Trait>::Wrapper",
+    ] {
+        let text = format!("impl {head} {{ fn f() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert_eq!(part(&text, file.items()[0].name), "Wrapper", "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn impl_without_a_type_name_uses_the_keyword_and_keeps_methods() {
+    for ty in [
+        "()",
+        "(u64, u8)",
+        "(T,)",
+        "&mut [u8]",
+        "[T; 10]",
+        "fn(T) -> U",
+        "!",
+    ] {
+        let text = format!("impl<T> Pick for {ty} {{ fn f() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        let item = &file.items()[0];
+        assert_eq!(item.name, item.keyword, "{text}");
+        assert_eq!(part(&text, item.name), "impl");
+        assert!(item.body.is_some());
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn never_type_before_a_body_is_not_a_macro() {
+    let file = clean("impl Other for ! { fn f() ensures { specs.x } {} }");
+    assert_eq!(file.items().len(), 2);
+    assert_eq!(file.regions().len(), 1);
+    assert!(file.macro_groups().is_empty());
+}
+
+#[test]
+fn never_type_behind_a_pointer_or_reference_preserves_the_body() {
+    for ty in [
+        "!",
+        "&!",
+        "&mut !",
+        "&'a mut !",
+        "*const !",
+        "*mut !",
+        "fn() -> !",
+        "[!; 2]",
+    ] {
+        let text = format!("fn f() -> {ty} {{ prove! {{ specs.x }}; loop {{}} }}");
+        let file = clean(&text);
+        assert!(file.items()[0].body.is_some(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        assert!(file.macro_groups().is_empty());
+    }
+}
+
+#[test]
+fn lifetime_binders_do_not_start_a_new_impl_target() {
+    for (head, expected) in [
+        ("Outer for dyn for<'a> View<'a> + Send", "impl"),
+        ("Outer for fn() -> &'static dyn for<'a> View<'a>", "impl"),
+        ("Outer for &mut dyn View + for<'a> Other<'a>", "impl"),
+        ("Outer for &'a dyn for<'b,'c> View<'b, 'c> as Alias", "impl"),
+        ("Outer for for<'a> fn(&'a A) -> U", "impl"),
+        ("Outer for impl for<'a> View<'a>", "impl"),
+        ("Outer for Box<dyn for<'a> View<'a>>", "Box"),
+        ("Outer for <T as Trait>::Receiver", "Receiver"),
+        ("Fn() -> T for Wrapper", "Wrapper"),
+        ("Fn() -> &'a dyn for<'b> View<'b> for Wrapper", "Wrapper"),
+    ] {
+        let text = format!("impl {head} {{ fn f() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        let item = &file.items()[0];
+        assert_eq!(item.kind, ItemKind::Impl);
+        assert_eq!(part(&text, item.name), expected, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}
+
+#[test]
+fn labeled_break_can_return_a_closure_with_contracts() {
+    for value in ["||", "|x|", "|S { x }|", "move ||", "async move |x|"] {
+        for label in ["", "'outer", "/* before */ 'outer /* after */"] {
+            let text = format!(
+                "fn visit() {{ 'outer: loop {{ break {label} {value} requires {{ specs.ok }} \
+                 ensures {{ specs.done }} {{ 0 }}; }} }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            let [pre, post] = file.regions() else {
+                panic!("{text}")
+            };
+            assert_eq!(
+                (pre.kind, post.kind),
+                (RegionKind::Requires, RegionKind::Ensures)
+            );
+            assert_eq!(part(&text, pre.interior), " specs.ok ");
+            assert_eq!(part(&text, post.interior), " specs.done ");
+            assert_eq!(part(&text, pre.owner), "visit");
+            assert_eq!(pre.owner, post.owner);
+        }
+    }
+    let text = "fn f(){ 'a: loop { break 'a x || spec { field: false }; } }";
+    assert!(clean(text).regions().is_empty());
+}
+
+#[test]
+fn opaque_types_do_not_declare_implementations() {
+    for before in [
+        "type Alias = impl Trait;",
+        "type Alias<'a> = &'a impl Trait;",
+        "type Alias = Option<impl Trait>;",
+        "type Alias = fn() -> impl Trait;",
+        "trait Parent { type Child = impl Bound; }",
+        "struct S { field: impl Trait, }",
+        "fn f() { let x: impl Trait = make(); }",
+        "fn f() { let x = value as impl Trait; }",
+        "fn f() { type Alias = impl Trait; }",
+        "fn f() { let x = call::<impl Trait>(); }",
+        "fn f() -> impl Trait {}",
+    ] {
+        let text = format!("{before} impl Real {{ fn next() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        let mut implementations = file
+            .items()
+            .iter()
+            .filter(|item| item.kind == ItemKind::Impl);
+        let item = implementations.next().unwrap();
+        assert_eq!(part(&text, item.name), "Real", "{text}");
+        assert_eq!(
+            item.keyword.start() as usize,
+            text.rfind("impl Real").unwrap()
+        );
+        assert!(implementations.next().is_none(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "next");
+    }
+}
+
+#[test]
+fn implementation_declarations_survive_prefixes() {
+    for prefix in [
+        "",
+        "#[cold]",
+        "pub",
+        "pub(crate)",
+        "final",
+        "unsafe",
+        "#[cfg(x)] pub(crate) unsafe",
+    ] {
+        for nested in [true, false] {
+            let item = format!("{prefix} impl Trait for Real {{}}");
+            let text = if nested {
+                format!("fn f() {{ {item} }}")
+            } else {
+                item
+            };
+            let file = clean(&text);
+            let item = file.items().last().unwrap();
+            assert_eq!(item.kind, ItemKind::Impl, "{text}");
+            assert_eq!(part(&text, item.name), "Real", "{text}");
+            assert_eq!(part(&text, item.body.unwrap()), "{}");
+        }
+    }
+}
