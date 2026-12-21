@@ -907,3 +907,26 @@ fn never_type_behind_a_pointer_or_reference_preserves_the_body() {
         assert!(file.macro_groups().is_empty());
     }
 }
+
+#[test]
+fn lifetime_binders_do_not_start_a_new_impl_target() {
+    for (head, expected) in [
+        ("Outer for dyn for<'a> View<'a> + Send", "impl"),
+        ("Outer for fn() -> &'static dyn for<'a> View<'a>", "impl"),
+        ("Outer for &mut dyn View + for<'a> Other<'a>", "impl"),
+        ("Outer for &'a dyn for<'b,'c> View<'b, 'c> as Alias", "impl"),
+        ("Outer for for<'a> fn(&'a A) -> U", "impl"),
+        ("Outer for impl for<'a> View<'a>", "impl"),
+        ("Outer for Box<dyn for<'a> View<'a>>", "Box"),
+        ("Outer for <T as Trait>::Receiver", "Receiver"),
+        ("Fn() -> T for Wrapper", "Wrapper"),
+        ("Fn() -> &'a dyn for<'b> View<'b> for Wrapper", "Wrapper"),
+    ] {
+        let text = format!("impl {head} {{ fn f() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        let item = &file.items()[0];
+        assert_eq!(item.kind, ItemKind::Impl);
+        assert_eq!(part(&text, item.name), expected, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+}

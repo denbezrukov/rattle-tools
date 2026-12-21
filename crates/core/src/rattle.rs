@@ -494,8 +494,7 @@ impl<'a> Parser<'a> {
             return;
         }
         let text = self.file.text;
-        let mut it = self.header.iter().copied().peekable();
-        while let Some(kw) = it.next() {
+        for (i, kw) in self.header.iter().enumerate() {
             let kind = match kw.spelling(text) {
                 "fn" => ItemKind::Function,
                 "trait" => ItemKind::Trait,
@@ -506,9 +505,10 @@ impl<'a> Parser<'a> {
                 "ghost" => ItemKind::Ghost,
                 _ => continue,
             };
+            let rest = &self.header[i + 1..];
             let name = if kind == ItemKind::Impl {
-                impl_name(text, it.clone()).unwrap_or(kw.span)
-            } else if let Some(name) = it.peek().filter(|t| t.is_name()) {
+                impl_name(text, rest).unwrap_or(kw.span)
+            } else if let Some(name) = rest.first().filter(|t| t.is_name()) {
                 name.span
             } else if kind == ItemKind::Ghost {
                 kw.span
@@ -516,7 +516,7 @@ impl<'a> Parser<'a> {
                 continue;
             };
             let mut damaged = self.damaged_header || self.uncertain;
-            if kind == ItemKind::Function && !has_parameters(text, it.skip(1)) {
+            if kind == ItemKind::Function && !has_parameters(text, &rest[1..]) {
                 damaged = true;
                 self.file
                     .diagnostics
@@ -758,8 +758,8 @@ fn angle_change(word: &str) -> isize {
 
 // The header retains only the delimiters of parenthesized groups.
 // A tuple result or Fn() bound cannot supply the function's parameters.
-fn has_parameters(text: &str, after_name: impl Iterator<Item = Token>) -> bool {
-    let mut words = after_name.map(|t| t.spelling(text)).peekable();
+fn has_parameters(text: &str, after_name: &[Token]) -> bool {
+    let mut words = after_name.iter().map(|t| t.spelling(text)).peekable();
     if words.next_if_eq(&"<").is_some() {
         let mut depth = 1usize;
         while depth > 0 {
@@ -778,11 +778,20 @@ fn has_parameters(text: &str, after_name: impl Iterator<Item = Token>) -> bool {
     words.next() == Some("(") && words.next() == Some(")")
 }
 
-fn impl_name(text: &str, tokens: impl Iterator<Item = Token>) -> Option<Span> {
+// After 'for', a lifetime list introduces a binder. A type projection
+// like '<T as Trait>::Item' starts with a type instead.
+fn lifetime_list(text: &str, tokens: &[Token]) -> bool {
+    let [open, first, ..] = tokens else {
+        return false;
+    };
+    open.spelling(text) == "<" && (first.kind == TokenKind::Lifetime || first.spelling(text) == ">")
+}
+
+fn impl_name(text: &str, tokens: &[Token]) -> Option<Span> {
     let mut args = 0usize;
     let mut name = None;
-    let mut result_type = false;
-    for t in tokens {
+    let mut anonymous = false;
+    for (i, t) in tokens.iter().enumerate() {
         let word = t.spelling(text);
         args = args.saturating_add_signed(angle_change(word));
         if args != 0 {
@@ -791,17 +800,18 @@ fn impl_name(text: &str, tokens: impl Iterator<Item = Token>) -> Option<Span> {
         match word {
             // Neither the optional impl alias nor a bound names the target.
             "where" | "as" => break,
+            "for" if lifetime_list(text, &tokens[i + 1..]) => {}
             "for" => {
                 name = None;
-                result_type = false;
+                anonymous = false;
             }
-            // The type may have no name at all, as in 'impl A for fn() -> B'.
-            "fn" | "->" | "dyn" => {
+            // A trait bound or a function's result cannot name the type.
+            "fn" | "->" | "dyn" | "impl" => {
                 name = None;
-                result_type = true;
+                anonymous = true;
             }
             "mut" | "const" | "_" | "!" => name = None,
-            _ if !result_type && t.is_name() => name = Some(t.span),
+            _ if !anonymous && t.is_name() => name = Some(t.span),
             _ => {}
         }
     }
