@@ -235,12 +235,45 @@ Two more controls complete the 100 runs. Typing `other` before release resulted 
 
 For both the matching prefix and the provider edit before release, eight of ten guarded trials returned the item to the middleware. The guard dropped all eight. A check at delivery cannot invalidate an item already held by the editor. The experiment observed `completionItem/resolve`, the accept command, the complete buffers and wire traffic. A resolve request alone does not establish visibility. Cancellation and timing can vary on replay. These are counts from this run, without an estimate of failure probability or any Rattle semantic check.
 
+### VS Code acceptance before transmission
+
+A second study attempted acceptance as soon as the local change to the provider completed. The test did not explicitly request a flush, force delivery or wait for dismissal between the edit and the accept command. The probe recorded local changes, command calls, the SDK's before-send and sent events, and the peer's input separately. A second completion provider offered an independent item on the same document, both alone and in a mixed list.
+
+Each row used ten fresh profiles. All 90 attempts with an edit began before the SDK signaled that it was about to send the update. The last column counts actual caller changes before that signal. Each row tracks the selected item. Blocking the independent choice is a failure.
+
+| Selection | When the probe dismissed the list | Insertions | Before provider send |
+|---|---|---:|---:|
+| No edit | None | 10/10 | No update |
+| Original only | None | 10/10 | 10/10 |
+| Original only | After sending the change | 10/10 | 10/10 |
+| Original only | On any local provider edit | 0/10 | 0/10 |
+| Original only | If the last reply contained the original | 0/10 | 0/10 |
+| Independent only | None | 10/10 | 10/10 |
+| Independent only | On any local provider edit | 0/10 | 0/10 |
+| Independent only | If the last reply contained the original | 10/10 | 10/10 |
+| Independent in a mixed list | None | 10/10 | 10/10 |
+| Independent in a mixed list | If the last reply contained the original | 0/10 | 0/10 |
+
+A send-time dismissal missed every stale insertion in this sample. Dismissing on a local event protected the caller but could suppress another provider's choice. Even checking whether the latest response contained the old item failed on mixed lists. These are negative controls for proposed fixes. The first batch was discarded because a runner script changed during execution. The figures come from the complete rerun with frozen scripts.
+
+### Why a follow-up command can lose text
+
+Eight separate controls tried an empty snippet with a final tab stop and a command that checked both document versions before inserting. The current item worked. A changed provider blocked the insert and an independent suggestion remained usable alone and in a mixed list. But after typing `mem`, the editor deleted those three characters before the command rejected the edit. The same loss occurred with a changed provider. Two further controls deliberately changed the caller or provider after the check and before applying the edit. Both allowed the now-stale insert. These forced interleavings test the limits of this particular approach. Reject the approach even if the basic version checks appear to pass.
+
 ### VS Code startup and close
 
 - In ten activation profiles, declaring both language events worked in both opening orders. Without events or language configurations, the extension stayed inactive for the 1.2 second observation window. A separate control file then activated it. With one event, only that language activated it on first open. Two language configurations also worked. Eight runs used Restricted Mode and two disabled trust checks. A machine setting kept its user value when the folder overrode an ordinary setting. Repeat in a trusted folder with trust checks enabled.
 - Nine separate wire traces included launch, document lifetime and an ordinary Rust file. Explicit stdio transport added `--stdio`. Omitting the field preserved both arguments. The default working directory was the project. Supplying a directory outside the project worked. The client advertised no versioned diagnostics support.
 - The language selector sent both `.core.labbeta` and `.CORE.LABBETA`. An exclusion glob in lowercase missed the uppercase file. Comparing the lowercased path suffix excluded both from open, change and close in either order. Request handlers still need their own checks.
-- With `openTextDocument` and `showTextDocument`, 0/4 synchronized files produced `didClose` within the trial, which waited 4.5 seconds per file for `isClosed`. Using `vscode.open` produced 4/4. The host [retains document references](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocuments.ts#L327-L339) under [bounded limits](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocuments.ts#L29-L38). Both controls reverted the edit before closing the tab. Genuine dirty discard remains a separate test.
+- With `openTextDocument` and `showTextDocument`, 0/4 synchronized files produced `didClose` within the trial, which waited 4.5 seconds per file for `isClosed`. Using `vscode.open` produced 4/4. The host [retains document references](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocuments.ts#L327-L339) under [bounded limits](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocuments.ts#L29-L38). Both controls reverted the edit before closing the tab. Neither control discarded a dirty buffer directly.
+
+A separate run used `workbench.action.revertAndCloseActiveEditor` on a dirty provider. In two profiles of 50 cycles each, both files stayed unchanged on disk, the provider closed on the wire and the original text reopened. Every new open reused the version of the preceding revert. When the test waited for the peer to receive the dirty text, it saw that change in all 50 cycles. With immediate discard, it saw the dirty text in only 4 of 50. The other 46 cycles establish closure but cannot show recovery from a change the server never received. The peer did no navigation.
+
+### VS Code text and positions
+
+Two profiles opened the same 100 byte sequences with automatic decoding and with a UTF-8 request. Each used a separate in-memory fallback for one file rejected as binary. In the automatic run, 86 resulting texts matched the original bytes. With UTF-8 requested, 88 matched. Two NUL-containing examples that opened as UTF-16 in the automatic run accounted for the difference. Other changes included line endings and a leading UTF-8 BOM.
+
+In each profile, the document API round-tripped 524 offsets inside surrogate pairs and mapped 1,188 offsets between CR and LF back to line ends. All 2,926 overlong columns per profile also clamped to line ends. Keep the original bytes, live text and actual wire text separate. Task 02 still needs to reject split scalars, surrogate pairs and interior CRLF edit boundaries in the relevant snapshot. These observations describe the host API only.
 
 ### IntelliJ document lifetime
 
@@ -255,6 +288,12 @@ Zed 1.33.0 stable.403 (`3b41dc26161f439597e42a189131869c46775d8c`) loaded the or
 Separately, the draft scanner at `2ad02d5d8322` agreed with the adapted framing rules on 486,680 combinations and 100 rounds of 10,000 generated inputs, including early and missing closes. Substituting standalone AnTT tokens for embedded scanning disagreed on 31,979 of the million generated inputs. This comparison shares a reference model with the [grammar experiment](#grammar-experiment).
 
 Cold and incremental parses of 380,882 distinct interiors matched the expected ranges with the revised grammar in native and Wasm runs. The first attempted fix still failed on four of these inputs. A separate Wasm harness checked 100 sequences of 12 text snapshots for stale or displaced `.larger` captures. Those edits ran outside Zed.
+
+### Zed settings precedence
+
+Three additional profiles used Zed's built-in Rust integration and a synthetic folder. All configured paths pointed into a nonexistent directory. Restricted Mode logged that it was waiting for trust. In a disposable sandbox with automatic trust enabled, user settings alone selected the user marker. With both settings present in a fresh trusted profile, the logged path and argument came from the folder. Both attempted launches failed as intended. No language server ran.
+
+This checks the host's [binary selection path](https://github.com/zed-industries/zed/blob/ea378e1a69fad0984c8507b5dfa1f3e126348d6c/crates/project/src/lsp_store.rs#L787-L825). It does not exercise a Rattle extension or the trust prompt. Do not configure broad trust in a real profile. A launch that a workspace can redirect blocks qualification.
 
 ### Replay the trials
 
