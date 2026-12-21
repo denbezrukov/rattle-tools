@@ -81,6 +81,8 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         header: Vec::new(),
         angle_depth: 0,
         damaged_header: false,
+        named_function: false,
+        uncertain: false,
         pending: None,
         location: Location::default(),
         nesting: limits.max_nesting,
@@ -128,6 +130,9 @@ struct Parser<'a> {
     header: Vec<Token>,
     angle_depth: usize,
     damaged_header: bool,
+    named_function: bool,
+    // If host framing disagrees there is no trustworthy restart offset.
+    uncertain: bool,
     // A signature remains pending across any number of clauses.
     pending: Option<usize>,
     location: Location,
@@ -156,12 +161,18 @@ impl<'a> Parser<'a> {
                 }
                 _ => {}
             }
+            self.recover_header(t);
             match t.spelling(text) {
                 "{" | "[" | "(" if self.is_macro() => {
                     let start = self.file.tokens.len() - 1;
-                    self.group(t);
+                    let end = self.group(t);
                     self.file.opaque.push(start..self.file.tokens.len());
-                    self.reset_header();
+                    if self.named_function {
+                        // A macro type is part of the current function signature.
+                        self.header.extend(end);
+                    } else {
+                        self.reset_header();
+                    }
                 }
                 "(" | "["
                     if self.function().is_none()
@@ -181,6 +192,12 @@ impl<'a> Parser<'a> {
                 }
                 "{" => self.open(t),
                 "}" => self.close(t),
+                ")" | "]" if self.function().is_none() => {
+                    self.damaged_header = true;
+                    self.file
+                        .diagnostics
+                        .push(Cause::UnbalancedGroup.at(t.span));
+                }
                 ";" => {
                     self.declaration();
                     self.reset_header();
@@ -192,10 +209,6 @@ impl<'a> Parser<'a> {
                 {
                     self.pending = None;
                     self.reset_header();
-                }
-                "fn" if self.pending.is_some() => {
-                    self.missing_body();
-                    self.header.push(t);
                 }
                 spelling => {
                     match spelling {
@@ -213,16 +226,21 @@ impl<'a> Parser<'a> {
             .diagnostics()
             .iter()
             .any(|d| d.code == "resource.limit");
-        if !refused {
-            if let Some(block) = self.blocks.first() {
+        if let Some(block) = self.blocks.first() {
+            if !refused {
                 self.file
                     .diagnostics
                     .push(Cause::UnclosedBrace.at(block.open));
-                self.damage_since(block.region_start);
-            } else if self.file.diagnostics.is_empty() && self.cursor.diagnostics().is_empty() {
-                self.declaration();
-                self.missing_body();
             }
+            // Even after a resource refusal the unclosed body has not
+            // passed its independent host check.
+            self.damage_since(block.region_start);
+        } else if !refused
+            && self.file.diagnostics.is_empty()
+            && self.cursor.diagnostics().is_empty()
+        {
+            self.declaration();
+            self.missing_body();
         }
         self.file
             .diagnostics
@@ -276,7 +294,14 @@ impl<'a> Parser<'a> {
                     .rev()
                     .nth(2)
                     .is_some_and(|p| matches!(p.spelling(text), "::" | "."));
-                qualified || name.spelling(text) != "prove" || self.function().is_none()
+                qualified
+                    || match name.spelling(text) {
+                        "prove" => self.function().is_none(),
+                        "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else" => {
+                            false
+                        }
+                        _ => true,
+                    }
             }
             [.., rules, bang, _] => {
                 rules.spelling(text) == "macro_rules" && bang.spelling(text) == "!"
@@ -285,14 +310,54 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // A named function is a declaration. A bare fn(...) can still be
+    // part of the previous result type, including through unsafe/extern.
+    fn recover_header(&mut self, t: Token) {
+        let text = self.file.text;
+        if t.is_name()
+            && self
+                .header
+                .last()
+                .is_some_and(|prev| prev.spelling(text) == "fn")
+        {
+            if self.pending.is_some() || self.named_function {
+                let keyword = self.header.pop().unwrap();
+                self.declaration();
+                self.missing_body();
+                self.header.push(keyword);
+            }
+            self.named_function = true;
+            return;
+        }
+        let begins = match t.spelling(text) {
+            "enum" | "struct" | "trait" | "mod" => true,
+            "impl" => {
+                self.angle_depth == 0
+                    && !self.header.last().is_some_and(|prev| {
+                        matches!(
+                            prev.spelling(text),
+                            "->" | "&" | "&&" | "mut" | "*" | "const" | ":" | "+"
+                        )
+                    })
+            }
+            _ => false,
+        };
+        if begins && (self.pending.is_some() || self.named_function) {
+            self.declaration();
+            self.missing_body();
+        }
+    }
+
     fn reset_header(&mut self) {
         self.header.clear();
         self.angle_depth = 0;
         self.damaged_header = false;
+        self.named_function = false;
     }
 
     fn missing_body(&mut self) {
         if let Some(id) = self.pending.take() {
+            self.file.items[id].damaged = true;
             self.file
                 .diagnostics
                 .push(Cause::ExpectedBody.at(self.file.items[id].name));
@@ -334,7 +399,7 @@ impl<'a> Parser<'a> {
             } else {
                 continue;
             };
-            let mut damaged = self.damaged_header;
+            let mut damaged = self.damaged_header || self.uncertain;
             if kind == ItemKind::Function && !it.skip(1).any(|t| t.spelling(text) == "(") {
                 damaged = true;
                 self.file
@@ -406,6 +471,10 @@ impl<'a> Parser<'a> {
     }
 
     fn close(&mut self, t: Token) {
+        if self.pending.is_some() || self.named_function {
+            self.declaration();
+            self.missing_body();
+        }
         self.reset_header();
         self.pending = None;
         let Some(block) = self.blocks.pop() else {
@@ -420,10 +489,14 @@ impl<'a> Parser<'a> {
                 .push(Cause::UnbalancedGroup.at(block.open));
         }
         let body = &self.file.text[block.open.end() as usize..t.span.end() as usize];
-        if block.check_body && !host_agrees(body, self.nesting) {
-            self.file
-                .diagnostics
-                .push(Cause::BodyBoundary.at(block.open));
+        if block.check_body
+            && let Err(cause) = check_host(body, self.nesting - block.host_depth, false)
+        {
+            self.uncertain = true;
+            if let Some(id) = block.item {
+                self.file.items[id].damaged = true;
+            }
+            self.file.diagnostics.push(cause.at(block.open));
             self.damage_since(block.region_start);
             return;
         }
@@ -455,6 +528,8 @@ impl<'a> Parser<'a> {
         let mut depth = 1usize;
         let mut end = text.len() as u32;
         let mut closed = false;
+        let mut stray = false;
+        let mut previous_depth = self.cursor.depth();
         while let Some(token) = self.next(Language::EmbeddedAntt) {
             if token.kind == TokenKind::Eof {
                 break;
@@ -462,7 +537,13 @@ impl<'a> Parser<'a> {
             if token.kind != TokenKind::Punctuation {
                 continue;
             }
-            match token.spelling(text) {
+            let word = token.spelling(text);
+            let remaining = self.cursor.depth();
+            if matches!(word, ")" | "]" | "}" | "⦄") && remaining >= previous_depth {
+                stray = true;
+            }
+            previous_depth = remaining;
+            match word {
                 "{" => depth += 1,
                 "}" => {
                     depth -= 1;
@@ -475,13 +556,26 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
-        let balanced = self.cursor.finish_group(host_depth);
+        let balanced = self.cursor.finish_group(host_depth) && !stray;
         let interior = Span::checked(text, start as usize, end as usize).unwrap();
         let body = &text[start as usize..end as usize];
-        let mut damaged = before != self.cursor.diagnostics().len()
+        let mut damaged = self.uncertain
+            || before != self.cursor.diagnostics().len()
             || self.pending.is_some_and(|id| self.file.items[id].damaged);
+        // When Rattle skips an item inside a body it counts all three
+        // bracket families. A proof expression is only in the outer scan.
+        let nested = self.function().is_some() && intro.kind != RegionKind::Proof;
         let cause = if !closed && !damaged {
             Some(Cause::UnclosedBrace)
+        } else if closed
+            && nested
+            && let Err(cause) = check_host(
+                &text[start as usize..=end as usize],
+                self.nesting - host_depth,
+                true,
+            )
+        {
+            Some(cause)
         } else if closed && !balanced {
             Some(Cause::UnbalancedGuest)
         } else if body.contains(['\r', '\n']) && !body.starts_with(['\r', '\n']) {
@@ -528,21 +622,25 @@ fn impl_name(text: &str, tokens: impl Iterator<Item = Token>) -> Option<Span> {
 // prove! or nested clause. In this pass r#" can start inside a word.
 // Restrict the scan to the proposed body so malformed text cannot force
 // repeated searches over the remaining file.
-fn host_agrees(mut tail: &str, limit: usize) -> bool {
+fn check_host(mut tail: &str, limit: usize, all_brackets: bool) -> Result<(), Cause> {
     use crate::tokens::Scan;
     let mut depth = 1usize;
     while !tail.is_empty() {
         let n = match tail.as_bytes()[0] {
-            b'{' => {
+            b if b == b'{' || all_brackets && matches!(b, b'(' | b'[') => {
                 if depth >= limit {
-                    return false;
+                    return Err(Cause::NestingLimit);
                 }
                 depth += 1;
                 1
             }
-            b'}' => {
+            b if b == b'}' || all_brackets && matches!(b, b')' | b']') => {
                 if depth == 1 {
-                    return tail.len() == 1;
+                    return if tail.len() == 1 {
+                        Ok(())
+                    } else {
+                        Err(Cause::BodyBoundary)
+                    };
                 }
                 depth -= 1;
                 1
@@ -550,12 +648,13 @@ fn host_agrees(mut tail: &str, limit: usize) -> bool {
             b'/' | b'"' | b'\'' => match crate::rattle_lexer::scan(tail, limit - depth) {
                 Scan::Leaf(_, n) => n,
                 Scan::Damage(Cause::UnterminatedCharacter, _) => 1,
-                _ => return false,
+                Scan::TooDeep(_) => return Err(Cause::NestingLimit),
+                _ => return Err(Cause::BodyBoundary),
             },
             b'r' if matches!(tail.as_bytes().get(1), Some(b'"' | b'#')) => {
                 match crate::rattle_lexer::scan(tail, limit - depth) {
                     Scan::Leaf(TokenKind::StringLiteral, n) => n,
-                    Scan::Damage(_, _) => return false,
+                    Scan::Damage(_, _) => return Err(Cause::BodyBoundary),
                     _ => 1,
                 }
             }
@@ -563,5 +662,5 @@ fn host_agrees(mut tail: &str, limit: usize) -> bool {
         };
         tail = &tail[n..];
     }
-    false
+    Err(Cause::BodyBoundary)
 }

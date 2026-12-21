@@ -94,6 +94,8 @@ impl Introducer {
                             | ":"
                             | "+"
                             | "&"
+                            | "&&"
+                            | "?"
                             | "*"
                             | "mut"
                             | "const"

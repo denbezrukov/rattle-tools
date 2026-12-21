@@ -292,3 +292,167 @@ fn original_scalar_column_and_paired_guest_leaves() {
         .collect::<String>();
     assert_eq!(guest, " x ");
 }
+
+#[test]
+fn contextual_words_in_reference_types_and_bounds() {
+    for head in [
+        "-> &&spec",
+        "-> &'a &spec",
+        "-> &pin mut spec",
+        "-> spec where T: ?spec",
+        "-> fn() -> spec",
+        "-> impl Fn() -> spec",
+        "-> &spec where T: ?always",
+    ] {
+        let text = format!("fn f() {head} {{ specs.x }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(part(&text, file.items()[0].body.unwrap()), "{ specs.x }");
+        let text = format!("fn f() {head} spec {{ specs.x }} {{}}");
+        let file = clean(&text);
+        let [r] = file.regions() else {
+            panic!("{text}")
+        };
+        assert_eq!(r.keyword.start() as usize, text.rfind("spec {").unwrap());
+        assert_eq!(r.name, None);
+    }
+}
+
+#[test]
+fn a_new_item_does_not_supply_the_previous_body() {
+    for first in ["fn f()", "fn f() ensures { x }"] {
+        for next in [
+            "fn g() ensures { specs.x } {}",
+            "pub struct S {}",
+            "impl S {}",
+            "trait S {}",
+            "mod g {}",
+            "pub async fn g() {}",
+        ] {
+            let text = format!("{first} {next}");
+            let file = parse_rattle(&text, Limits::default());
+            assert!(
+                file.diagnostics()
+                    .iter()
+                    .any(|d| d.code == "syntax.expectedBody"),
+                "{text}"
+            );
+            assert_eq!(file.items().len(), 2, "{text}");
+            assert!(file.items()[0].body.is_none());
+            assert_eq!(part(&text, file.items()[1].body.unwrap()), "{}");
+            for r in file
+                .regions()
+                .iter()
+                .filter(|r| part(&text, r.interior).contains("specs.x"))
+            {
+                assert_eq!(part(&text, r.owner), "g");
+            }
+        }
+    }
+    for text in [
+        "fn f() -> unsafe fn(u8) -> u8 {}",
+        "fn f<T: Fn()>() -> impl T {}",
+        "fn f() -> extern \"C\" fn() {}",
+        "fn f() -> fn() -> fn() {}",
+        "fn f() -> X where T: Fn(fn()) {}",
+    ] {
+        assert_eq!(clean(text).items().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn uncertain_host_suffix_is_not_a_source_of_jumps() {
+    for s in ["{", "\"", "/*"] {
+        let text = format!(
+            "fn before() ensures {{ ok }} {{}} fn f() {{ prove! {{ {{- {s} -}} x }} }} fn g() ensures {{ specs.x }} {{}}"
+        );
+        let file = parse_rattle(&text, Limits::default());
+        assert!(
+            file.diagnostics()
+                .iter()
+                .any(|d| d.code == "syntax.bodyBoundary"),
+            "{text}"
+        );
+        assert!(!file.regions()[0].damaged);
+        assert!(file.regions()[1..].iter().all(|r| r.damaged), "{text}");
+    }
+    for bracket in ["(", ")", "[", "]"] {
+        let text = format!("fn f() {{ fn g() ensures {{ {{- {bracket} -}} specs.x }} {{}} }}");
+        let file = parse_rattle(&text, Limits::default());
+        assert!(file.regions()[0].damaged, "{text}");
+    }
+    clean("fn f() { prove! { {- ( -} specs.x } }");
+}
+
+#[test]
+fn unpaired_closers_do_not_establish_a_site() {
+    for text in [
+        "fn f()) ensures { specs.x } {}",
+        "fn f() ensures {x)} {}",
+        "fn f() ensures {x([)])} {}",
+        "fn f() ensures { ] } {}",
+        "fn f() ensures { specs.x ] } {}",
+    ] {
+        let file = parse_rattle(text, Limits::default());
+        assert!(!file.diagnostics().is_empty(), "{text}");
+        assert!(file.regions().iter().all(|r| r.damaged), "{text}");
+    }
+    // In the surface language x] is one name segment. Only the
+    // freestanding bracket in the previous case closes a group.
+    clean("fn f() ensures { M.] } {}");
+    clean("fn f() ensures { specs.x] } {}");
+}
+
+#[test]
+fn nested_refusal_keeps_only_validated_regions() {
+    for tail in [
+        "prove! { «a{{}}b» } }",
+        "prove! { «a/* /* */ */b» } }",
+        "prove! { specs.x } ((((",
+    ] {
+        let text = format!("fn ok() spec {{ ok }} {{}} fn f() {{ {tail}");
+        if tail.ends_with('}') {
+            clean(&text);
+        }
+        let file = parse_rattle(
+            &text,
+            Limits {
+                max_nesting: 3,
+                ..Limits::default()
+            },
+        );
+        lossless(&text, &file);
+        assert!(
+            file.diagnostics()
+                .iter()
+                .any(|d| d.code == "resource.limit"),
+            "{text}"
+        );
+        assert!(
+            !file
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "syntax.bodyBoundary"),
+            "{text}"
+        );
+        assert!(!file.regions()[0].damaged);
+        assert!(file.regions()[1].damaged);
+    }
+}
+
+#[test]
+fn macro_types_do_not_consume_signatures() {
+    for ty in ["m!()", "t::m!{x}", "T<m![]>"] {
+        let text = format!("fn f() -> {ty} ensures {{ specs.x }} {{ x }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1);
+        assert_eq!(file.items().len(), 1);
+        assert_eq!(file.regions().len(), 1);
+        assert_eq!(part(&text, file.regions()[0].owner), "f");
+    }
+    let file = clean("fn f() { return !{ prove! { specs.x }; true }; }");
+    assert_eq!(file.regions().len(), 1);
+    let file = parse_rattle("trait S { fn f() ensures { x } }", Limits::default());
+    assert_eq!(file.diagnostics()[0].code, "syntax.expectedBody");
+    assert!(file.items()[1].damaged);
+}
