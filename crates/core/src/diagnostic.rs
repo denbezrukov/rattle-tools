@@ -32,6 +32,11 @@ pub enum DiagnosticCause {
     TokenLimit,
     NestingLimit,
     SourceTooLarge,
+    InvalidDeclaration,
+    InvalidEquation,
+    InvalidLayout,
+    InvalidDelimiter,
+    UnsupportedExport,
 }
 
 impl DiagnosticCause {
@@ -65,6 +70,20 @@ impl DiagnosticCause {
             Self::ExpectedBody => ("syntax.expectedBody", "Expected a body or semicolon"),
             Self::TokenLimit => ("resource.limit", "Token limit exceeded"),
             Self::NestingLimit => ("resource.limit", "Nesting limit exceeded"),
+            Self::InvalidDeclaration => (
+                "syntax.declaration",
+                "Incomplete or invalid AnTT declaration",
+            ),
+            Self::InvalidEquation => ("syntax.equation", "Expected an equation body"),
+            Self::InvalidLayout => (
+                "syntax.layout",
+                "Invalid indentation for an AnTT declaration",
+            ),
+            Self::InvalidDelimiter => ("syntax.delimiter", "Unbalanced AnTT delimiters"),
+            Self::UnsupportedExport => (
+                "scope.unsupported",
+                "This declaration may provide additional public names",
+            ),
             Self::SourceTooLarge => ("resource.limit", "Source exceeds the 32-bit byte range"),
         };
         Diagnostic {

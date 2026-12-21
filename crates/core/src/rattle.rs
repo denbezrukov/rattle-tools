@@ -1,7 +1,7 @@
 //! Structural pass for Rattle. Signatures decide when to read embedded
 //! tokens. A separate body check can walk the same file-relative leaves.
 
-use crate::regions::{Introducer, reference_lifetime};
+use crate::regions::{Introducer, expects_type};
 use crate::{
     Diagnostic, DiagnosticCause as Cause, Language, Limits, Region, RegionKind, Span, Token,
     TokenCursor, TokenKind,
@@ -125,7 +125,7 @@ struct Block {
 #[derive(Clone, Copy, PartialEq)]
 enum Declaration {
     Function,
-    Container,
+    Container(Span),
     ClosureParameters,
     AfterParameters,
     PossibleClause,
@@ -384,7 +384,11 @@ impl<'a> Parser<'a> {
         // A grouped attribute leaves just its brackets in the header.
         let hint = matches!(self.header.as_slice(), [.., pound, open, close]
             if pound.spelling(text) == "#" && open.spelling(text) == "[" && close.spelling(text) == "]");
+        // A break label comes before the optional value expression.
+        let labeled_break = matches!(self.header.as_slice(), [.., jump, label]
+            if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime);
         let operand = hint
+            || labeled_break
             || match prev {
                 None => true,
                 Some(
@@ -427,15 +431,22 @@ impl<'a> Parser<'a> {
         }
         let begins = match t.spelling(text) {
             "enum" | "struct" | "trait" | "mod" => true,
-            "impl" => {
-                self.angle_depth == 0
-                    && !self.header.last().is_some_and(|prev| {
-                        reference_lifetime(text, &self.header)
-                            || matches!(
-                                prev.spelling(text),
-                                "->" | "&" | "&&" | "mut" | "*" | "const" | ":" | "+"
-                            )
+            // A type alias, local binding or generic argument can contain
+            // an opaque type. Only an item prefix can introduce an impl.
+            "impl" if self.angle_depth == 0 => {
+                if self.pending.is_some() || self.declaration_kind == Some(Declaration::Function) {
+                    // Recover a missing body, but keep a result or bound.
+                    !expects_type(text, &self.header)
+                } else {
+                    // The closing brackets of an attribute or pub(restriction)
+                    // can immediately precede the keyword.
+                    self.header.last().is_none_or(|prev| {
+                        matches!(
+                            prev.spelling(text),
+                            "pub" | "final" | "async" | "unsafe" | "]" | ")"
+                        )
                     })
+                }
             }
             _ => false,
         };
@@ -444,7 +455,7 @@ impl<'a> Parser<'a> {
                 self.declaration();
                 self.missing_body();
             }
-            self.declaration_kind = Some(Declaration::Container);
+            self.declaration_kind = Some(Declaration::Container(t.span));
         }
     }
 
@@ -498,7 +509,9 @@ impl<'a> Parser<'a> {
             let kind = match kw.spelling(text) {
                 "fn" => ItemKind::Function,
                 "trait" => ItemKind::Trait,
-                "impl" => ItemKind::Impl,
+                "impl" if self.declaration_kind == Some(Declaration::Container(kw.span)) => {
+                    ItemKind::Impl
+                }
                 "struct" => ItemKind::Struct,
                 "enum" => ItemKind::Enum,
                 "mod" => ItemKind::Module,

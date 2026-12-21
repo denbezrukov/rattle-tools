@@ -2,8 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod antt;
 mod antt_lexer;
 mod diagnostic;
+mod exports;
 mod positions;
 mod rattle;
 mod rattle_lexer;
@@ -12,6 +14,7 @@ mod text;
 mod tokens;
 
 pub use diagnostic::{Diagnostic, DiagnosticCause, Severity};
+pub use exports::{Export, SpecIndex, index_spec};
 pub use positions::{LineIndex, Position};
 pub use rattle::{Item, ItemKind, RattleFile, parse_rattle};
 pub use regions::{Region, RegionKind};

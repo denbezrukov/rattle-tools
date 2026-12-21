@@ -117,12 +117,12 @@ impl Introducer {
 
 // A lifetime after & starts a reference. A lifetime in a bound such
 // as impl Trait + 'a instead completes that bound.
-pub(crate) fn reference_lifetime(text: &str, header: &[Token]) -> bool {
+fn reference_lifetime(text: &str, header: &[Token]) -> bool {
     matches!(header, [.., borrow, lifetime] if lifetime.kind == TokenKind::Lifetime
         && matches!(borrow.spelling(text), "&" | "&&"))
 }
 
-fn expects_type(text: &str, header: &[Token]) -> bool {
+pub(crate) fn expects_type(text: &str, header: &[Token]) -> bool {
     let Some((last, rest)) = header.split_last() else {
         return false;
     };

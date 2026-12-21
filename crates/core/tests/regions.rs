@@ -930,3 +930,90 @@ fn lifetime_binders_do_not_start_a_new_impl_target() {
         assert_eq!(part(&text, file.regions()[0].owner), "f");
     }
 }
+
+#[test]
+fn labeled_break_can_return_a_closure_with_contracts() {
+    for value in ["||", "|x|", "|S { x }|", "move ||", "async move |x|"] {
+        for label in ["", "'outer", "/* before */ 'outer /* after */"] {
+            let text = format!(
+                "fn visit() {{ 'outer: loop {{ break {label} {value} requires {{ specs.ok }} \
+                 ensures {{ specs.done }} {{ 0 }}; }} }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            let [pre, post] = file.regions() else {
+                panic!("{text}")
+            };
+            assert_eq!(
+                (pre.kind, post.kind),
+                (RegionKind::Requires, RegionKind::Ensures)
+            );
+            assert_eq!(part(&text, pre.interior), " specs.ok ");
+            assert_eq!(part(&text, post.interior), " specs.done ");
+            assert_eq!(part(&text, pre.owner), "visit");
+            assert_eq!(pre.owner, post.owner);
+        }
+    }
+    let text = "fn f(){ 'a: loop { break 'a x || spec { field: false }; } }";
+    assert!(clean(text).regions().is_empty());
+}
+
+#[test]
+fn opaque_types_do_not_declare_implementations() {
+    for before in [
+        "type Alias = impl Trait;",
+        "type Alias<'a> = &'a impl Trait;",
+        "type Alias = Option<impl Trait>;",
+        "type Alias = fn() -> impl Trait;",
+        "trait Parent { type Child = impl Bound; }",
+        "struct S { field: impl Trait, }",
+        "fn f() { let x: impl Trait = make(); }",
+        "fn f() { let x = value as impl Trait; }",
+        "fn f() { type Alias = impl Trait; }",
+        "fn f() { let x = call::<impl Trait>(); }",
+        "fn f() -> impl Trait {}",
+    ] {
+        let text = format!("{before} impl Real {{ fn next() ensures {{ specs.x }} {{}} }}");
+        let file = clean(&text);
+        let mut implementations = file
+            .items()
+            .iter()
+            .filter(|item| item.kind == ItemKind::Impl);
+        let item = implementations.next().unwrap();
+        assert_eq!(part(&text, item.name), "Real", "{text}");
+        assert_eq!(
+            item.keyword.start() as usize,
+            text.rfind("impl Real").unwrap()
+        );
+        assert!(implementations.next().is_none(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].owner), "next");
+    }
+}
+
+#[test]
+fn implementation_declarations_survive_prefixes() {
+    for prefix in [
+        "",
+        "#[cold]",
+        "pub",
+        "pub(crate)",
+        "final",
+        "unsafe",
+        "#[cfg(x)] pub(crate) unsafe",
+    ] {
+        for nested in [true, false] {
+            let item = format!("{prefix} impl Trait for Real {{}}");
+            let text = if nested {
+                format!("fn f() {{ {item} }}")
+            } else {
+                item
+            };
+            let file = clean(&text);
+            let item = file.items().last().unwrap();
+            assert_eq!(item.kind, ItemKind::Impl, "{text}");
+            assert_eq!(part(&text, item.name), "Real", "{text}");
+            assert_eq!(part(&text, item.body.unwrap()), "{}");
+        }
+    }
+}
