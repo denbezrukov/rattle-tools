@@ -369,7 +369,9 @@ impl<'a> Parser<'a> {
                 let clause = if prev == Some("for") {
                     token.kind == TokenKind::StringLiteral
                 } else {
-                    word == "{" || token.is_name()
+                    // Word tokens include expression keywords. A cast or
+                    // control-flow boundary cannot name a contract clause.
+                    word == "{" || (token.is_name() && !matches!(word, "as" | "if" | "in" | "else"))
                 };
                 if clause {
                     self.declaration_kind = Some(InlineContract);
@@ -516,7 +518,7 @@ impl<'a> Parser<'a> {
                 continue;
             };
             let mut damaged = self.damaged_header || self.uncertain;
-            if kind == ItemKind::Function && !it.skip(1).any(|t| t.spelling(text) == "(") {
+            if kind == ItemKind::Function && !has_parameters(text, it.skip(1)) {
                 damaged = true;
                 self.file
                     .diagnostics
@@ -742,6 +744,30 @@ impl<'a> Parser<'a> {
             tokens: first..self.file.tokens.len() - 1,
         });
     }
+}
+
+// The header retains only the delimiters of parenthesized groups.
+// A tuple result or Fn() bound cannot supply the function's parameters.
+fn has_parameters(text: &str, after_name: impl Iterator<Item = Token>) -> bool {
+    let mut words = after_name.map(|t| t.spelling(text)).peekable();
+    if words.next_if_eq(&"<").is_some() {
+        let mut depth = 1usize;
+        while depth > 0 {
+            match words.next() {
+                None => return false,
+                Some("<") => depth += 1,
+                Some("<<") => depth += 2,
+                Some(">") => depth -= 1,
+                Some(">>") if depth >= 2 => depth -= 2,
+                // The assignment belongs to a default inside the list.
+                Some(">=") if depth > 1 => depth -= 1,
+                Some(">>=") if depth > 2 => depth -= 2,
+                Some(">>" | ">=" | ">>=") => return false,
+                _ => {}
+            }
+        }
+    }
+    words.next() == Some("(") && words.next() == Some(")")
 }
 
 fn impl_name(text: &str, tokens: impl Iterator<Item = Token>) -> Option<Span> {

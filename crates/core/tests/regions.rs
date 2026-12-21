@@ -763,3 +763,75 @@ fn leading_pattern_bars_do_not_hide_guards_or_initializers() {
         assert_eq!(clean(&text).regions().len(), 1, "{text}");
     }
 }
+
+#[test]
+fn cast_of_a_contextual_name_does_not_hide_a_proof() {
+    for name in [
+        "value",
+        "spec",
+        "always",
+        "canceled",
+        "total_if",
+        "panics_only_if",
+    ] {
+        for cast in ["as usize", "/* c */ as fn(u8) -> u8", "as *const u8"] {
+            let text = format!(
+                "fn f() {{ let g = || {name} {cast} + q({{ prove! {{ specs.x }}; 1 }}); }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        }
+    }
+    for label in ["as_value", "r#as", "sum", "spec"] {
+        let text = format!("fn f() {{ let g = || spec {label} {{ specs.x }} {{ true }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].name.unwrap()), label);
+    }
+}
+
+#[test]
+fn only_the_functions_own_parameters_establish_ownership() {
+    for head in [
+        "f<T: Fn()>",
+        "f -> (u8)",
+        "f<T> where T: Fn()",
+        "f<T: Fn((u8,))> -> fn()",
+        "f<const K: usize = { count() }>",
+        "f<T: Outer<Inner<fn()>>>",
+        "f<T: Fn()>(]",
+    ] {
+        let text =
+            format!("fn {head} ensures {{ specs.bad }} {{}} fn next() ensures {{ specs.ok }} {{}}");
+        let file = parse_rattle(&text, Limits::default());
+        lossless(&text, &file);
+        assert!(
+            file.diagnostics().iter().any(
+                |d| d.code == "syntax.expectedParameters" || d.code == "syntax.unbalancedGroup"
+            ),
+            "{text}"
+        );
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert!(file.items()[0].damaged, "{text}");
+        assert!(!file.items()[1].damaged, "{text}");
+        assert_eq!(file.regions().len(), 2, "{text}");
+        assert!(file.regions()[0].damaged, "{text}");
+        assert!(!file.regions()[1].damaged, "{text}");
+    }
+
+    for head in [
+        "f()",
+        "f<T: Fn()>()",
+        "f<T: Fn() -> u8>(t: T) -> (u8)",
+        "f<T: Outer<Inner<fn()>>>()",
+        "f<T: Outer<u8>=U>()",
+        "f<T: Outer<Inner<u8>>=U>()",
+        "f<T: Fn(),const K: usize = { count() }>()",
+        "f<T /*x*/> /*x*/ () -> fn()",
+    ] {
+        let text = format!("fn {head} ensures {{ specs.ok }} {{}}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
