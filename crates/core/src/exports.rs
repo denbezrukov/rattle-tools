@@ -70,15 +70,26 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         let signature = divider.filter(|&i| tail[i].text == ":");
         let public = marks.iter().any(|p| p.text == "pub");
 
-        if name.text == "unfolding"
-            && marks.is_empty()
-            && divider.is_none()
+        // The surface language allows both unfolding directives and
+        // operator fixity lines between a signature and its clauses.
+        if marks.is_empty()
             && !malformed
             && !damaged
-            && !tail.is_empty()
-            && !tail.iter().any(|p| p.text == "pub")
+            && divider.is_none()
+            && matches!(name.text, "infix" | "infixl" | "infixr" | "unfolding")
         {
-            active = previous;
+            let valid = if name.text == "unfolding" {
+                unfolding_names(tail)
+            } else {
+                matches!(tail, [level, names @ ..]
+                    if level.kind == TokenKind::Number && !names.is_empty()
+                        && names.iter().copied().all(is_name))
+            };
+            if valid {
+                active = previous;
+            } else {
+                index.reject(Cause::InvalidDeclaration, name.span);
+            }
             return;
         }
 
@@ -244,6 +255,41 @@ fn is_name(p: Part<'_>) -> bool {
                 | "↦"
                 | "_"
         )
+}
+
+// In a qualified name a segment such as the "coe" of DFunLike.coe
+// may be a keyword on its own. Both sides of the dot must be adjacent.
+fn unfolding_names(mut parts: &[Part<'_>]) -> bool {
+    if parts.is_empty() {
+        return false;
+    }
+    while let Some((&word, tail)) = parts.split_first() {
+        parts = tail;
+        if !parts.first().is_some_and(|p| p.text == ".") {
+            if !is_name(word) {
+                return false;
+            }
+            continue;
+        }
+        let mut segment = word;
+        while let [dot, next, rest @ ..] = parts
+            && dot.text == "."
+        {
+            if segment.span.end() != dot.span.start()
+                || dot.span.end() != next.span.start()
+                || !matches!(segment.kind, TokenKind::Word | TokenKind::EscapedName)
+                || !matches!(next.kind, TokenKind::Word | TokenKind::EscapedName)
+            {
+                return false;
+            }
+            segment = *next;
+            parts = rest;
+        }
+        if parts.first().is_some_and(|p| p.text == ".") {
+            return false;
+        }
+    }
+    true
 }
 
 // Both words can also be the name of a signature or an equation.

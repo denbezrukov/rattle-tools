@@ -417,3 +417,40 @@ fn damaged_header_tokens_never_define_a_member() {
     assert!(table.is_complete() && table.exports().len() == 1);
     assert_eq!(table.diagnostics(), []);
 }
+
+#[test]
+fn fixity_lines_do_not_end_a_definition() {
+    for assoc in ["infix", "infixl", "infixr"] {
+        let s = format!(
+            "pub f : T → T\nunfolding g\n{assoc} 6 ◌+◌ ◌*◌\nf zero = g zero\n{assoc} 4 ◌-◌\nf x = x\n"
+        );
+        let table = index(&s);
+        assert!(
+            table.is_complete() && table.diagnostics().is_empty(),
+            "{s} {table:?}"
+        );
+        assert_eq!(names(&s, &table), ["f"]);
+        assert_eq!(table.exports()[0].equations.len(), 2, "{s} {table:?}");
+    }
+    for line in [
+        "infix 6",
+        "infixl foo",
+        "infixr 6 pub another : T",
+        "unfolding g = h",
+    ] {
+        let s = format!("pub f : T\n{line}\nf = x");
+        let table = index(&s);
+        assert!(table.exports()[0].equations.is_empty(), "{s} {table:?}");
+    }
+}
+
+#[test]
+fn qualified_unfolding_names_can_end_in_contextual_words() {
+    let source = "pub f : T\nunfolding Complex.mul DFunLike.coe\nf x = x";
+    let table = index(source);
+    assert!(
+        table.is_complete() && table.diagnostics().is_empty(),
+        "{table:?}"
+    );
+    assert_eq!(table.exports()[0].equations.len(), 1);
+}
