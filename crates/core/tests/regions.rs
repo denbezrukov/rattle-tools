@@ -894,6 +894,9 @@ fn never_type_behind_a_pointer_or_reference_preserves_the_body() {
         "&!",
         "&mut !",
         "&'a mut !",
+        "&'a !",
+        "F(A) -> &'a !",
+        "F(A) -> dyn Fn() -> &'a !",
         "*const !",
         "*mut !",
         "fn() -> !",
@@ -1368,6 +1371,13 @@ fn function_path_macros_keep_their_payloads_in_closure_types() {
         "m() -> &'a mut !",
         "m() -> *const !",
         "m() -> fn(T)",
+        "m(A) -> dyn T + 'static",
+        "m<l>(A) -> impl T + 'a",
+        "m() -> &'a dyn Send + 'a",
+        "m() -> fn(X) -> dyn T + 'a +",
+        "m() -> impl T + use<'a> +",
+        "m() -> dyn for<'a> Tr<'a> +",
+        "m() -> dyn T +",
     ] {
         for head in ["|x: (@, T)|", "|| -> [@; 2]", "move |x: W<@>| -> T"] {
             let group = "(hidden(,x) fn phantom() {} prove!{fake})";
@@ -1405,6 +1415,12 @@ fn closure_type_groups_do_not_hide_value_operands() {
         "|| foo() > !(prove!{live})",
         "|| x as F < foo() && !![prove!{live}][0]",
         "|| x as F < &!![prove!{live}][0]",
+        "|| x as F < a + !(prove!{live})",
+        "|| x as Fn(A) + ![prove!{live}][0]",
+        "|| x as Wrapper<F(A) -> dyn T + 'a> + ![prove!{live}][0]",
+        "|x: F(A) -> dyn T + 'a| b + ![prove!{live}][0]",
+        "|| 'outer: loop { break 'outer ![prove!{live}]; }",
+        "|| -> F(A) -> &'a ! { prove!{live} }",
         "|x: [T; f() > ![prove!{live}][0]]| x",
         "|| -> W<{ f() > ![prove!{live}][0] }> { v }",
     ] {
@@ -1413,5 +1429,66 @@ fn closure_type_groups_do_not_hide_value_operands() {
         assert!(file.macro_groups().is_empty(), "{text}");
         assert_eq!(file.regions().len(), 1, "{text}");
         assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn function_segment_bounds_end_at_their_macro() {
+    for ty in [
+        "F(A) -> dyn Trait + 'static",
+        "F(A) -> dyn Send +",
+        "F(A) -> impl Trait<U, V> + 'a",
+        "F(A) -> dyn Trait<F(B) -> dyn X + 'a> + 'b",
+    ] {
+        let text = format!(
+            "fn f() {{ let y = || x as {ty} !{{prove!{{fake}}}} + ![prove!{{live}}][0]; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn nested_macro_results_do_not_end_enclosing_bounds() {
+    for bound in [
+        "Fn(X) -> M!(a) + 'a",
+        "Fn(X) -> M!(a) +",
+        "Fn(X) -> &'a M<T>!(a) + 'static",
+        "Fn(X) -> prove!{Ty} + 'a",
+        "Fn(X) -> F(Y) -> M!(a)!(b) + 'a",
+        "Trait<M!(a)> + 'a",
+        "Trait<F(T) -> dyn A + 'a!(a)> + 'b",
+    ] {
+        for usage in [
+            "|x: (@, T)| {x}",
+            "|| -> @ { v }",
+            "v as @ + ![prove!{live}][0]",
+        ] {
+            let ty = format!("F(A) -> dyn {bound} !(fn phantom() {{}} prove!{{fake}})");
+            let text = format!(
+                "fn f() {{ let y = {}; prove!{{tail}}; }}",
+                usage.replace('@', &ty)
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(
+                file.macro_groups().len(),
+                bound.matches('!').count() + 1,
+                "{text}"
+            );
+            let regions: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| part(&text, r.interior))
+                .collect();
+            let want = if usage.contains("live") {
+                vec!["live", "tail"]
+            } else {
+                vec!["tail"]
+            };
+            assert_eq!(regions, want, "{text}");
+        }
     }
 }

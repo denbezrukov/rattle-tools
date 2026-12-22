@@ -81,6 +81,7 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         header: Vec::new(),
         angle_depth: 0,
         generic_close: None,
+        result_bounds: None,
         local: None,
         type_groups: Vec::new(),
         damaged_header: false,
@@ -146,11 +147,21 @@ enum Local {
     Cast { depth: usize, shift: bool },
 }
 
+// Track the outermost dyn or impl result in this delimiter group.
+// In F(A) -> dyn Fn(B) -> M!(...) + 'a !(...), the first macro
+// belongs to a nested result path. The second closes F's type path.
+#[derive(Clone, Copy)]
+struct ResultBounds {
+    angles: usize,
+    nested_paths: usize,
+}
+
 // Entering an expression (e.g. an array length) can reset the header.
 // Restore the surrounding closure or local type at its matching delimiter.
 struct TypeContext {
     local: Option<Local>,
     angles: usize,
+    result_bounds: Option<ResultBounds>,
     declaration: Option<Declaration>,
 }
 
@@ -168,6 +179,7 @@ struct Parser<'a> {
     angle_depth: usize,
     // Distinguish the end of type arguments from a comparison or shift.
     generic_close: Option<Span>,
+    result_bounds: Option<ResultBounds>,
     local: Option<Local>,
     type_groups: Vec<TypeGroup>,
     damaged_header: bool,
@@ -208,6 +220,15 @@ impl<'a> Parser<'a> {
                     let start = self.file.tokens.len() - 1;
                     let end = self.group(t);
                     self.file.opaque.push(start..self.file.tokens.len());
+                    if let Some(bounds) = &mut self.result_bounds
+                        && bounds.angles == self.angle_depth
+                    {
+                        if bounds.nested_paths == 0 {
+                            self.result_bounds = None;
+                        } else {
+                            bounds.nested_paths -= 1;
+                        }
+                    }
                     if self.declaration_kind.is_some()
                         || self.angle_depth != 0
                         || self.local.is_some()
@@ -338,6 +359,18 @@ impl<'a> Parser<'a> {
         self.blocks.last().and_then(|b| b.function)
     }
 
+    // A result type can start with one or more borrows or pointers.
+    fn follows_arrow(text: &str, before: &[Token]) -> bool {
+        before
+            .iter()
+            .rev()
+            .find(|t| {
+                t.kind != TokenKind::Lifetime
+                    && !matches!(t.spelling(text), "&" | "&&" | "*" | "mut" | "const" | "pin")
+            })
+            .is_some_and(|t| t.spelling(text) == "->")
+    }
+
     // A type path can end in inputs with or without level arguments,
     // or in the result of that segment, e.g. F(T) -> [U; 2].
     fn ends_path(&self, before: &[Token], last: Token) -> bool {
@@ -348,19 +381,20 @@ impl<'a> Parser<'a> {
             return false;
         }
         let text = self.file.text;
+        if last.kind == TokenKind::Lifetime {
+            // A lifetime bound can end the result. A borrow before the
+            // never type and a break label both need their following bang.
+            return self.result_bounds.is_some()
+                && before
+                    .last()
+                    .is_some_and(|t| matches!(t.spelling(text), "+" | "dyn" | "impl"));
+        }
         match last.spelling(text) {
             ")" | "]" | "}" => true,
+            // A bound list permits a trailing plus.
+            "+" | "dyn" | "impl" => self.result_bounds.is_some(),
             // In F(T) -> &! !{...} the first bang is the never type.
-            // Look through just its pointer or borrow prefixes. Requiring
-            // the arrow keeps double negation in a comparison visible.
-            "!" => before
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.kind != TokenKind::Lifetime
-                        && !matches!(t.spelling(text), "&" | "&&" | "*" | "mut" | "const" | "pin")
-                })
-                .is_some_and(|t| t.spelling(text) == "->"),
+            "!" => Self::follows_arrow(text, before),
             _ => false,
         }
     }
@@ -373,18 +407,21 @@ impl<'a> Parser<'a> {
             {
                 true
             }
-            [.., name, bang] if bang.spelling(text) == "!" && name.is_name() => {
-                let qualified = self
-                    .header
-                    .iter()
-                    .rev()
-                    .nth(2)
+            [before @ .., name, bang] if bang.spelling(text) == "!" && name.is_name() => {
+                let qualified = before
+                    .last()
                     .is_some_and(|p| matches!(p.spelling(text), "::" | "."));
                 qualified
                     || match name.spelling(text) {
                         // A type named prove is a macro. An array length
                         // or const expression has its own expression context.
-                        "prove" => self.in_signature() || self.local == Some(Local::Type),
+                        "prove" => {
+                            self.in_signature()
+                                || self.local == Some(Local::Type)
+                                || (self.angle_depth > 0
+                                    && !matches!(self.local, Some(Local::Cast { .. })))
+                                || self.in_type_path() && Self::follows_arrow(text, before)
+                        }
                         // A bang can also be negation or the never type,
                         // including after a borrow, pointer or impl's 'for'.
                         "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else"
@@ -540,6 +577,7 @@ impl<'a> Parser<'a> {
         self.header.clear();
         self.angle_depth = 0;
         self.generic_close = None;
+        self.result_bounds = None;
         self.local = None;
         self.damaged_header = false;
         self.declaration_kind = None;
@@ -575,6 +613,7 @@ impl<'a> Parser<'a> {
         TypeContext {
             local: self.local,
             angles: self.angle_depth,
+            result_bounds: self.result_bounds,
             declaration: self.declaration_kind,
         }
     }
@@ -582,6 +621,7 @@ impl<'a> Parser<'a> {
     fn restore_type(&mut self, context: TypeContext) {
         self.local = context.local;
         self.angle_depth = context.angles;
+        self.result_bounds = context.result_bounds;
         self.declaration_kind = context.declaration;
     }
 
@@ -602,6 +642,7 @@ impl<'a> Parser<'a> {
             self.local = Some(Local::Type);
         }
         self.angle_depth = 0;
+        self.result_bounds = None;
         true
     }
 
@@ -635,12 +676,43 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.spelling(self.file.text) == "::")
     }
 
+    fn track_result_bounds(&mut self, token: Token, word: &str) {
+        let text = self.file.text;
+        if let Some(bounds) = &mut self.result_bounds {
+            if self.angle_depth != bounds.angles {
+                return;
+            }
+            // A trait's function segment can itself return a macro type.
+            // A plus starts a new bound, ending all its nested result paths.
+            let starts_path = match word {
+                "<" | "<<" | "::" => true,
+                "mut" | "const" | "pin" | "impl" | "dyn" | "fn" | "for" | "unsafe" | "extern"
+                | "_" => false,
+                _ => token.is_name(),
+            };
+            if word == "+" {
+                bounds.nested_paths = 0;
+            } else if starts_path && Self::follows_arrow(text, &self.header) {
+                bounds.nested_paths += 1;
+            }
+        } else if matches!(word, "dyn" | "impl")
+            && self.in_type_path()
+            && Self::follows_arrow(text, &self.header)
+        {
+            self.result_bounds = Some(ResultBounds {
+                angles: self.angle_depth,
+                nested_paths: 0,
+            });
+        }
+    }
+
     // Generic arguments can end just before a bang. A cast is ambiguous
     // during editing: preserve calls after '<' and do not treat shifts or
     // comparisons as proof that a macro starts.
     fn track_type(&mut self, token: Token, word: &str) {
         use Local::*;
         let depth = self.cursor.depth();
+        self.track_result_bounds(token, word);
         if let Some(Cast {
             depth: start,
             shift,
@@ -677,12 +749,13 @@ impl<'a> Parser<'a> {
                 || (word == "-" && !negative)
                 || (matches!(word, ">" | ">>") && self.angle_depth < word.len())
                 || matches!(word, "==" | "!=" | "||" | "/" | "%" | "=>" | ".")
-                || (word == "+" && self.angle_depth == 0)
+                || (word == "+" && self.angle_depth == 0 && self.result_bounds.is_none())
                 || (word == "," && depth == start && self.angle_depth == 0)
                 || (shift && self.angle_depth == 2 && word == ">>")
             {
                 self.local = None;
                 self.angle_depth = 0;
+                self.result_bounds = None;
             } else if self.angle_depth == 0 && word == "<<" && prev != Some("::") {
                 self.local = Some(Cast {
                     depth: start,
@@ -702,6 +775,13 @@ impl<'a> Parser<'a> {
         }
         if change < 0 || (change > 0 && self.starts_type_arguments()) {
             self.angle_depth = self.angle_depth.saturating_add_signed(change);
+        }
+        if self.result_bounds.is_some_and(|bounds| {
+            self.angle_depth < bounds.angles
+                || self.angle_depth == bounds.angles
+                    && matches!(word, "," | "=" | ">=" | ">>=" | "|" | "where" | "as")
+        }) {
+            self.result_bounds = None;
         }
         if self.angle_depth == 0 && !self.in_signature() {
             self.local = match (self.local, word) {
