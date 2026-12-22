@@ -1292,3 +1292,63 @@ fn nested_macro_groups_stay_visible_to_the_body_reader() {
         );
     }
 }
+
+#[test]
+fn closure_type_groups_keep_macro_arguments_opaque() {
+    for usage in [
+        "|x: (@, T)| {x}",
+        "|x: [@; 2]| {x}",
+        "|| -> (@, T) { v }",
+        "|| -> [@; 2] { v }",
+        "|| -> W<{ @ }> { v }",
+        "|x: fn([(@,); 2]) -> T| {x}",
+        "|| -> W<([@; 2], T)> {v}",
+        "|x: [T; @]| {x}",
+        "|S { x: @ }: S| { v }",
+    ] {
+        for name in ["m", "m::<T>", "modu::m::<T>"] {
+            let group = "(hidden(,x) fn phantom() {} prove!{fake})";
+            let expression = usage.replace('@', &format!("{name}!{group}"));
+            let text = format!("fn f() {{ let y = {expression}; seen(,y); prove!{{real}}; }}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            let tokens = &file.tokens()[file.macro_groups()[0].clone()];
+            assert_eq!(
+                &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+                group,
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_closure_types_preserve_proofs_and_contracts() {
+    for head in [
+        "|x: (prove!{Ty}, [T; prove!{length}])|",
+        "|| -> ([T; prove!{length}], prove!(Ty))",
+        "move |x: W<{ prove!{length}; N }>| -> fn(prove![Ty])",
+    ] {
+        let text =
+            format!("fn f() {{ let y = {head} ensures {{ specs.yes }} {{ prove!{{body}} }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        let regions = file
+            .regions()
+            .iter()
+            .map(|r| (r.kind, part(&text, r.interior), part(&text, r.owner)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            regions,
+            [
+                (RegionKind::Proof, "length", "f"),
+                (RegionKind::Ensures, " specs.yes ", "f"),
+                (RegionKind::Proof, "body", "f"),
+            ],
+            "{text}"
+        );
+    }
+}

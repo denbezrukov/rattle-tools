@@ -125,7 +125,7 @@ struct Block {
     host_depth: usize,
     // A binding pattern or a const argument can contain macros. Walk the
     // block and return to the surrounding type or binding at its close.
-    resume: Option<(Option<Local>, usize)>,
+    resume: Option<TypeContext>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -146,12 +146,18 @@ enum Local {
     Cast { depth: usize, shift: bool },
 }
 
-// Keep operators inside array lengths, tuples and function inputs from
-// changing the enclosing type. A group can also be the inputs of F<l>(T).
-struct TypeGroup {
-    depth: usize,
+// Entering an expression (e.g. an array length) can reset the header.
+// Restore the surrounding closure or local type at its matching delimiter.
+struct TypeContext {
     local: Option<Local>,
     angles: usize,
+    declaration: Option<Declaration>,
+}
+
+struct TypeGroup {
+    depth: usize,
+    resume: TypeContext,
+    // A group can also be the inputs of F<l>(T).
     inputs: bool,
 }
 
@@ -215,7 +221,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "(" | "["
-                    if self.in_signature()
+                    if self.in_item_signature()
                         || self
                             .header
                             .last()
@@ -230,11 +236,14 @@ impl<'a> Parser<'a> {
                         self.header.push(end);
                     }
                 }
-                "{" if (self.in_signature() && self.in_type_argument())
-                    || self.declaration_kind == Some(Declaration::ClosureParameters) =>
-                {
-                    // Enclosing item signatures are skipped by the body check.
+                "{" if self.in_item_signature() && self.in_type_argument() => {
                     self.group(t);
+                }
+                "{" if self.declaration_kind == Some(Declaration::ClosureParameters)
+                    || self.in_type_argument() =>
+                {
+                    // A record pattern or const argument, not a clause or body.
+                    self.block(t, Some(self.type_context()));
                 }
                 "{" => self.open(t),
                 "}" => self.close(t),
@@ -354,7 +363,9 @@ impl<'a> Parser<'a> {
                     .is_some_and(|p| matches!(p.spelling(text), "::" | "."));
                 qualified
                     || match name.spelling(text) {
-                        "prove" => self.in_signature(),
+                        // A type named prove is a macro. An array length
+                        // or const expression has its own expression context.
+                        "prove" => self.in_signature() || self.local == Some(Local::Type),
                         // A bang can also be negation or the never type,
                         // including after a borrow, pointer or impl's 'for'.
                         "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else"
@@ -387,7 +398,7 @@ impl<'a> Parser<'a> {
                 if matches!(word, "if" | "=>" | ")" | "]") {
                     // A leading | can also start a pattern. A guard, arrow
                     // or enclosing group's end rules out a parameter list.
-                    // Groups opened inside the list are consumed whole.
+                    // An inner group's end restores the list separately.
                     self.declaration_kind = None;
                 } else if word == "|" {
                     self.declaration_kind = Some(AfterParameters);
@@ -531,6 +542,30 @@ impl<'a> Parser<'a> {
         self.function().is_none() || self.declaration_kind.is_some()
     }
 
+    // The body reader skips named item headers but visits closure types.
+    // Walk the latter so every macro inside them gets an opaque token range.
+    fn in_item_signature(&self) -> bool {
+        self.function().is_none()
+            || matches!(
+                self.declaration_kind,
+                Some(Declaration::Function | Declaration::Container(_))
+            )
+    }
+
+    fn type_context(&self) -> TypeContext {
+        TypeContext {
+            local: self.local,
+            angles: self.angle_depth,
+            declaration: self.declaration_kind,
+        }
+    }
+
+    fn restore_type(&mut self, context: TypeContext) {
+        self.local = context.local;
+        self.angle_depth = context.angles;
+        self.declaration_kind = context.declaration;
+    }
+
     fn level_inputs(&self, t: Token) -> bool {
         t.spelling(self.file.text) == "("
             && self.header.last().is_some_and(|p| {
@@ -540,16 +575,20 @@ impl<'a> Parser<'a> {
     }
 
     fn enter_type_group(&mut self, open: Token) -> bool {
-        if self.angle_depth == 0 && !matches!(self.local, Some(Local::Type | Local::Cast { .. })) {
+        if self.declaration_kind.is_none()
+            && self.angle_depth == 0
+            && !matches!(self.local, Some(Local::Type | Local::Cast { .. }))
+        {
             return false;
         }
         self.type_groups.push(TypeGroup {
             depth: self.cursor.depth(),
-            local: self.local,
-            angles: self.angle_depth,
+            resume: self.type_context(),
             inputs: self.level_inputs(open),
         });
-        if self.angle_depth > 0 && !matches!(self.local, Some(Local::Cast { .. })) {
+        if self.declaration_kind.take().is_some()
+            || (self.angle_depth > 0 && !matches!(self.local, Some(Local::Cast { .. })))
+        {
             self.local = Some(Local::Type);
         }
         self.angle_depth = 0;
@@ -563,8 +602,7 @@ impl<'a> Parser<'a> {
         else {
             return false;
         };
-        self.local = group.local;
-        self.angle_depth = group.angles;
+        self.restore_type(group.resume);
         if group.inputs {
             self.generic_close = Some(end.span);
         }
@@ -791,6 +829,11 @@ impl<'a> Parser<'a> {
             return;
         }
 
+        let resume = (self.local == Some(Local::Binding)).then(|| self.type_context());
+        self.block(open, resume);
+    }
+
+    fn block(&mut self, open: Token, resume: Option<TypeContext>) {
         let item = self.pending.take();
         let function = item
             .map(|i| &self.file.items[i])
@@ -805,8 +848,7 @@ impl<'a> Parser<'a> {
             region_start: self.file.regions.len(),
             check_body,
             host_depth: self.cursor.depth() - 1,
-            resume: (self.local == Some(Local::Binding) || self.in_type_argument())
-                .then_some((self.local, self.angle_depth)),
+            resume,
         });
         self.reset_header();
     }
@@ -824,9 +866,8 @@ impl<'a> Parser<'a> {
                 .push(Cause::UnexpectedBrace.at(t.span));
             return;
         };
-        if let Some((local, angles)) = block.resume {
-            self.local = local;
-            self.angle_depth = angles;
+        if let Some(context) = block.resume {
+            self.restore_type(context);
         }
         if !self.cursor.finish_group(block.host_depth) {
             self.file
