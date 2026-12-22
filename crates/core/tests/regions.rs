@@ -1352,3 +1352,66 @@ fn nested_closure_types_preserve_proofs_and_contracts() {
         );
     }
 }
+
+#[test]
+fn function_path_macros_keep_their_payloads_in_closure_types() {
+    for path in [
+        "m()",
+        "m(T)",
+        "m(Vec<T>)",
+        "A::<T>::m(U)",
+        "M::m<l>(U)",
+        "m(fn(T) -> U, [T; 2])",
+        "m() -> (T, U)",
+        "m() -> [U; 2]",
+        "m() -> !",
+        "m() -> &'a mut !",
+        "m() -> *const !",
+        "m() -> fn(T)",
+    ] {
+        for head in ["|x: (@, T)|", "|| -> [@; 2]", "move |x: W<@>| -> T"] {
+            let group = "(hidden(,x) fn phantom() {} prove!{fake})";
+            let head = head.replace('@', &format!("{path} !{group}"));
+            let text =
+                format!("fn f() {{ let y = {head} ensures {{goal}} {{ prove!{{body}} }}; }}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            let tokens = &file.tokens()[file.macro_groups()[0].clone()];
+            assert_eq!(
+                &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+                group,
+                "{text}"
+            );
+            let regions: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            assert_eq!(
+                regions,
+                [(RegionKind::Ensures, "goal"), (RegionKind::Proof, "body")],
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn closure_type_groups_do_not_hide_value_operands() {
+    for expression in [
+        "|| ![prove!{live}]",
+        "|x: (T, U)| !(prove!{live})",
+        "|| foo() > !(prove!{live})",
+        "|| x as F < foo() && !![prove!{live}][0]",
+        "|| x as F < &!![prove!{live}][0]",
+        "|x: [T; f() > ![prove!{live}][0]]| x",
+        "|| -> W<{ f() > ![prove!{live}][0] }> { v }",
+    ] {
+        let text = format!("fn f() {{ let y = {expression}; }}");
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}

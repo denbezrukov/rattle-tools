@@ -157,8 +157,6 @@ struct TypeContext {
 struct TypeGroup {
     depth: usize,
     resume: TypeContext,
-    // A group can also be the inputs of F<l>(T).
-    inputs: bool,
 }
 
 struct Parser<'a> {
@@ -168,7 +166,7 @@ struct Parser<'a> {
     // Significant tokens of the current header, with bracketed groups elided.
     header: Vec<Token>,
     angle_depth: usize,
-    // Only a delimiter that actually closed type arguments can precede a macro bang.
+    // Distinguish the end of type arguments from a comparison or shift.
     generic_close: Option<Span>,
     local: Option<Local>,
     type_groups: Vec<TypeGroup>,
@@ -227,12 +225,8 @@ impl<'a> Parser<'a> {
                             .last()
                             .is_some_and(|prev| prev.spelling(text) == "#") =>
                 {
-                    let inputs = self.level_inputs(t);
                     self.header.push(t);
                     if let Some(end) = self.group(t) {
-                        if inputs {
-                            self.generic_close = Some(end.span);
-                        }
                         self.header.push(end);
                     }
                 }
@@ -247,8 +241,8 @@ impl<'a> Parser<'a> {
                 }
                 "{" => self.open(t),
                 "}" => self.close(t),
-                "(" | "[" if self.enter_type_group(t) => self.header.push(t),
-                ")" | "]" if self.leave_type_group(t) => self.header.push(t),
+                "(" | "[" if self.enter_type_group() => self.header.push(t),
+                ")" | "]" if self.leave_type_group() => self.header.push(t),
                 ")" | "]" if self.in_signature() => {
                     self.damaged_header = true;
                     self.file
@@ -344,13 +338,38 @@ impl<'a> Parser<'a> {
         self.blocks.last().and_then(|b| b.function)
     }
 
+    // A type path can end in inputs with or without level arguments,
+    // or in the result of that segment, e.g. F(T) -> [U; 2].
+    fn ends_path(&self, before: &[Token], last: Token) -> bool {
+        if self.generic_close == Some(last.span) {
+            return true;
+        }
+        if !self.in_type_path() {
+            return false;
+        }
+        let text = self.file.text;
+        match last.spelling(text) {
+            ")" | "]" | "}" => true,
+            // In F(T) -> &! !{...} the first bang is the never type.
+            // Look through just its pointer or borrow prefixes. Requiring
+            // the arrow keeps double negation in a comparison visible.
+            "!" => before
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.kind != TokenKind::Lifetime
+                        && !matches!(t.spelling(text), "&" | "&&" | "*" | "mut" | "const" | "pin")
+                })
+                .is_some_and(|t| t.spelling(text) == "->"),
+            _ => false,
+        }
+    }
+
     fn is_macro(&self) -> bool {
         let text = self.file.text;
         match self.header.as_slice() {
-            // A value path may end in ::<T>, and a type path in <T>.
-            // Greater-than and shift operators leave no such marker.
-            [.., close, bang]
-                if Some(close.span) == self.generic_close && bang.spelling(text) == "!" =>
+            [before @ .., close, bang]
+                if bang.spelling(text) == "!" && self.ends_path(before, *close) =>
             {
                 true
             }
@@ -566,15 +585,7 @@ impl<'a> Parser<'a> {
         self.declaration_kind = context.declaration;
     }
 
-    fn level_inputs(&self, t: Token) -> bool {
-        t.spelling(self.file.text) == "("
-            && self.header.last().is_some_and(|p| {
-                self.generic_close == Some(p.span)
-                    && matches!(p.spelling(self.file.text), ">" | ">>")
-            })
-    }
-
-    fn enter_type_group(&mut self, open: Token) -> bool {
+    fn enter_type_group(&mut self) -> bool {
         if self.declaration_kind.is_none()
             && self.angle_depth == 0
             && !matches!(self.local, Some(Local::Type | Local::Cast { .. }))
@@ -584,7 +595,6 @@ impl<'a> Parser<'a> {
         self.type_groups.push(TypeGroup {
             depth: self.cursor.depth(),
             resume: self.type_context(),
-            inputs: self.level_inputs(open),
         });
         if self.declaration_kind.take().is_some()
             || (self.angle_depth > 0 && !matches!(self.local, Some(Local::Cast { .. })))
@@ -595,7 +605,7 @@ impl<'a> Parser<'a> {
         true
     }
 
-    fn leave_type_group(&mut self, end: Token) -> bool {
+    fn leave_type_group(&mut self) -> bool {
         let Some(group) = self
             .type_groups
             .pop_if(|g| g.depth == self.cursor.depth() + 1)
@@ -603,25 +613,26 @@ impl<'a> Parser<'a> {
             return false;
         };
         self.restore_type(group.resume);
-        if group.inputs {
-            self.generic_close = Some(end.span);
-        }
         true
+    }
+
+    fn in_type_path(&self) -> bool {
+        self.in_signature()
+            || self.angle_depth != 0
+            || matches!(
+                self.local,
+                Some(Local::Alias | Local::Type | Local::Cast { .. })
+            )
     }
 
     fn starts_type_arguments(&self) -> bool {
         // Value paths need an explicit ::. A cast, local annotation or
         // alias can use plain <T>, just like a type in an item signature.
-        self.in_signature()
-            || self.angle_depth != 0
+        self.in_type_path()
             || self
                 .header
                 .last()
                 .is_some_and(|t| t.spelling(self.file.text) == "::")
-            || matches!(
-                self.local,
-                Some(Local::Alias | Local::Type | Local::Cast { .. })
-            )
     }
 
     // Generic arguments can end just before a bang. A cast is ambiguous
