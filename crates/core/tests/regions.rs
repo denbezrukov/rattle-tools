@@ -1618,3 +1618,130 @@ fn proofs_after_a_cast_are_expressions_outside_its_type() {
         );
     }
 }
+
+#[test]
+fn cast_operands_after_lifetime_bounds_and_pin_remain_visible() {
+    for ty in [
+        "F(A) -> dyn T + 'a",
+        "F(A) -> impl 'a",
+        "pin",
+        "crate::pin",
+        "&'a pin",
+    ] {
+        for operator in ["&", "&&", "*", "|", "||", "<"] {
+            let text = format!(
+                "fn f() {{ let y = |x: [T; v as {ty} {operator} prove!{{shown}}]| {{x}}; }}"
+            );
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+    for borrow in [
+        "&'a &",
+        "&'a &&",
+        "&'a *const",
+        "&'a pin mut",
+        "&'a pin const",
+    ] {
+        let text = format!("fn f() {{ let x = v as {borrow} prove!{{hidden}}; }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn pin_can_name_the_result_path_or_modify_a_borrow() {
+    for path in [
+        "pin",
+        "pin<l>(C) -> dyn T + 'a",
+        "pin(C) -> impl U +",
+        "*const pin",
+        "&'a pin",
+        "&'a pin mut M",
+        "&pin const pin",
+        "crate::pin",
+    ] {
+        let text = format!(
+            "fn f() {{ let x = v as F(A) -> dyn Fn(B) -> {path}!(p) + 'b !(fn phantom() {{}} prove!{{hidden}}) + ![prove!{{live}}]; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 2, "{text}");
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn a_value_path_qualifier_contains_a_type() {
+    for ty in [
+        "prove",
+        "m<T>",
+        "m(T)",
+        "q::m<Pair<A,B>>",
+        "F(A) -> dyn T + 'a",
+    ] {
+        let group = "(hidden(,p) fn phantom() {} prove!{fake})";
+        for usage in [
+            "<@ as Tr>::n::<A>!(q)",
+            "<W<@> as Tr>::n!(q)",
+            "<(@,U)>::n!(q)",
+            "f(<&'a @ as Tr>::n!(q))",
+            "|| <@ as Tr>::n!(q)",
+            "|x: [T; <@ as Tr>::n!(q)]| x",
+            "|| -> W<{ <@>::n!(q) }> {v}",
+            "return <@ as Tr>::n!(q)",
+            "<<@ as Tr>::A as U>::n!(q)",
+        ] {
+            let expr = usage.replace('@', &format!("{ty}!{group}"));
+            let text = format!("fn f() {{ let y = {expr}; prove!{{real}}; }}");
+            let file = clean(&text);
+            let ranges: Vec<_> = file
+                .macro_groups()
+                .iter()
+                .map(|g| {
+                    let tokens = &file.tokens()[g.clone()];
+                    &text[tokens[0].span.start() as usize
+                        ..tokens.last().unwrap().span.end() as usize]
+                })
+                .collect();
+            assert_eq!(ranges, [group, "(q)"], "{text}");
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+        }
+    }
+}
+
+#[test]
+fn casts_to_bound_lists_keep_the_types_in_later_bounds() {
+    for bound in [
+        "Fn(A) -> @",
+        "for<'c> Fn(&'c A) -> @",
+        "(Fn() -> @)",
+        "Trait<@>",
+        "Trait<Item = @>",
+    ] {
+        for target in ["dyn T + #", "impl T + #", "&'a dyn T + #", "(dyn T + #)"] {
+            let ty = target.replace(
+                '#',
+                &bound.replace('@', "prove!(fn phantom() {} prove!{hidden})"),
+            );
+            let text = format!("fn f() {{ let y = || -> [T; v as {ty}] {{ prove!{{shown}} }}; }}");
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+    for op in ["prove!{live}", "![prove!{live}]", "(prove!{live})"] {
+        let text = format!("fn f() {{ let v = x as dyn T + {op}; }}");
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}

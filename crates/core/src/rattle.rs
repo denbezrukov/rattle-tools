@@ -145,7 +145,7 @@ enum Local {
     Binding,
     Alias,
     Type,
-    Cast { depth: usize },
+    Cast { depth: usize, bounds: bool },
 }
 
 // Each path inside a bound list can take its own macro suffix. For instance,
@@ -202,6 +202,7 @@ impl CastAngles {
         let mut cursor = TokenCursor::new(rest, limits);
         let mut pending = Vec::new();
         let mut operand = false;
+        let mut borrow = false;
         self.pairs.clear();
         loop {
             let outer = cursor.depth();
@@ -263,8 +264,10 @@ impl CastAngles {
             if pending.is_empty() {
                 break;
             }
-            operand = (t.is_name() && !matches!(word, "as" | "mut" | "const" | "pin"))
+            operand = (t.is_name() && !matches!(word, "as" | "mut" | "const"))
+                || (t.kind == TokenKind::Lifetime && !borrow)
                 || matches!(word, ")" | "]" | "}" | ">" | ">>");
+            borrow = matches!(word, "&" | "&&");
         }
         self.pairs.reverse();
     }
@@ -461,14 +464,49 @@ impl<'a> Parser<'a> {
 
     // A result type can start with one or more borrows or pointers.
     fn follows_arrow(text: &str, before: &[Token]) -> bool {
-        before
-            .iter()
-            .rev()
-            .find(|t| {
-                t.kind != TokenKind::Lifetime
-                    && !matches!(t.spelling(text), "&" | "&&" | "*" | "mut" | "const" | "pin")
-            })
-            .is_some_and(|t| t.spelling(text) == "->")
+        let mut tokens = before.iter().rev().peekable();
+        while let Some(t) = tokens.next() {
+            if t.kind == TokenKind::Lifetime {
+                continue;
+            }
+            match t.spelling(text) {
+                "&" | "&&" | "*" => {}
+                "mut" | "const" => {
+                    tokens.next_if(|prev| prev.spelling(text) == "pin");
+                }
+                word => return word == "->",
+            }
+        }
+        false
+    }
+
+    fn after(&self, token: Token) -> impl Iterator<Item = (TokenKind, &'a str)> {
+        let rest = &self.file.text[token.span.end() as usize..];
+        let mut probe = TokenCursor::new(rest, self.remaining());
+        std::iter::from_fn(move || probe.next_token(Language::Rattle))
+            .filter(|t| !t.is_trivia())
+            .map(move |t| (t.kind, t.spelling(rest)))
+    }
+
+    // A standalone dyn or impl cast may continue after '+'. A trait
+    // path has no macro suffix, but its arguments and results can.
+    fn next_bound(&self, plus: Token) -> bool {
+        let mut tokens = self.after(plus).peekable();
+        tokens.next_if(|(_, word)| *word == "(");
+        match tokens.next() {
+            Some((TokenKind::Lifetime, _) | (_, "?" | "::")) => true,
+            Some((TokenKind::Word | TokenKind::EscapedName, _)) => {
+                !matches!(tokens.next(), Some((_, "!")))
+            }
+            _ => false,
+        }
+    }
+
+    fn remaining(&self) -> Limits {
+        Limits {
+            max_tokens: self.limits.max_tokens - self.file.tokens.len(),
+            max_nesting: self.limits.max_nesting - self.cursor.depth(),
+        }
     }
 
     // A type path can end in inputs with or without level arguments,
@@ -530,6 +568,36 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn previous_token(&self) -> Option<&Token> {
+        self.file.tokens[..self.file.tokens.len() - 1]
+            .iter()
+            .rev()
+            .find(|t| !t.is_trivia())
+    }
+
+    fn expects_operand(&self, previous: Option<&Token>) -> bool {
+        let text = self.file.text;
+        let prev = previous.map(|t| t.spelling(text));
+        // A grouped attribute leaves just its brackets in the header.
+        let hint = matches!(self.header.as_slice(), [.., pound, open, close]
+            if pound.spelling(text) == "#" && open.spelling(text) == "[" && close.spelling(text) == "]");
+        // A break label comes before the optional value expression.
+        let labeled_break = matches!(self.header.as_slice(), [.., jump, label]
+            if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime);
+        hint || labeled_break
+            || match prev {
+                None => true,
+                Some(
+                    "move" | "return" | "async" | "break" | "in" | "mut" | "const" | "if" | "while"
+                    | "match" | "yield",
+                ) => true,
+                Some(")" | "]" | "}" | "?" | "." | "::") => false,
+                Some(_) => previous.is_some_and(|t| {
+                    t.kind == TokenKind::Punctuation && self.generic_close != Some(t.span)
+                }),
+            }
+    }
+
     // A closure without a result type or clauses can have any expression
     // as its body. Return to expression mode before consuming its first token.
     fn inline_header(&mut self, token: Token) -> bool {
@@ -538,11 +606,7 @@ impl<'a> Parser<'a> {
         let word = token.spelling(text);
         // A closing brace clears the header but still ends a pattern
         // or expression before a following infix operator.
-        let previous = self.file.tokens[..self.file.tokens.len() - 1]
-            .iter()
-            .rev()
-            .find(|t| !t.is_trivia());
-        let prev = previous.map(|t| t.spelling(text));
+        let prev = self.previous_token().map(|t| t.spelling(text));
         match self.declaration_kind {
             Some(ClosureParameters) => {
                 if matches!(word, "if" | "=>" | ")" | "]") {
@@ -589,25 +653,7 @@ impl<'a> Parser<'a> {
             Some(_) => return false,
             None => {}
         }
-        // A grouped attribute leaves just its brackets in the header.
-        let hint = matches!(self.header.as_slice(), [.., pound, open, close]
-            if pound.spelling(text) == "#" && open.spelling(text) == "[" && close.spelling(text) == "]");
-        // A break label comes before the optional value expression.
-        let labeled_break = matches!(self.header.as_slice(), [.., jump, label]
-            if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime);
-        let operand = hint
-            || labeled_break
-            || match prev {
-                None => true,
-                Some(
-                    "move" | "return" | "async" | "break" | "in" | "mut" | "const" | "pin" | "if"
-                    | "while" | "match" | "yield",
-                ) => true,
-                Some(")" | "]" | "}" | "?" | "." | "::") => false,
-                Some(_) => previous.is_some_and(|t| {
-                    t.kind == TokenKind::Punctuation && self.generic_close != Some(t.span)
-                }),
-            };
+        let operand = self.expects_operand(self.previous_token());
         self.declaration_kind = match word {
             "async" => Some(AfterParameters),
             "||" if operand => Some(AfterParameters),
@@ -733,11 +779,8 @@ impl<'a> Parser<'a> {
             depth: self.cursor.depth(),
             resume,
         });
-        if self.declaration_kind.take().is_some()
-            || (self.angle_depth > 0 && !matches!(self.local, Some(Local::Cast { .. })))
-        {
-            self.local = Some(Local::Type);
-        }
+        self.declaration_kind = None;
+        self.local = Some(Local::Type);
         self.angle_depth = 0;
         true
     }
@@ -763,13 +806,13 @@ impl<'a> Parser<'a> {
     }
 
     fn starts_type_arguments(&self) -> bool {
-        // Value paths need an explicit ::. A cast, local annotation or
-        // alias can use plain <T>, just like a type in an item signature.
+        // Value paths use ::<T>, but can start with a type qualifier
+        // such as <M!(...) as Trait>::item. Infix < remains a comparison.
+        let prev = self.previous_token();
         self.in_type_path()
-            || self
-                .header
-                .last()
-                .is_some_and(|t| t.spelling(self.file.text) == "::")
+            || prev
+                .is_some_and(|t| matches!(t.spelling(self.file.text), "::" | "let" | "for" | "ref"))
+            || self.expects_operand(prev)
     }
 
     fn in_result_bounds(&self) -> bool {
@@ -793,12 +836,14 @@ impl<'a> Parser<'a> {
         let bounds = matches!(word, "dyn" | "impl");
         let starts_path = match word {
             "<" | "<<" | "::" => true,
-            "mut" | "const" | "pin" | "fn" | "for" | "unsafe" | "extern" | "_" => false,
+            "mut" | "const" | "fn" | "for" | "unsafe" | "extern" | "_" => false,
             _ => token.is_name(),
         };
         if !starts_path
             || !self.in_type_path()
             || !Self::follows_arrow(self.file.text, &self.header)
+            // A reference can use pin mut or pin const. Otherwise pin is a name.
+            || (word == "pin" && matches!(self.after(token).next(), Some((_, "mut" | "const"))))
         {
             return;
         }
@@ -829,7 +874,11 @@ impl<'a> Parser<'a> {
         use Local::*;
         let depth = self.cursor.depth();
         self.track_result_bounds(token, word);
-        if let Some(Cast { depth: start }) = self.local {
+        if let Some(Cast {
+            depth: start,
+            bounds,
+        }) = self.local
+        {
             let prev = self.header.last().map(|t| t.spelling(self.file.text));
             let binary = matches!(word, "&&" | "&" | "*")
                 && !matches!(
@@ -847,38 +896,44 @@ impl<'a> Parser<'a> {
                             | ":"
                             | "const"
                             | "mut"
-                            | "pin"
                     )
                 )
-                && !self
-                    .header
-                    .last()
-                    .is_some_and(|t| t.kind == TokenKind::Lifetime);
+                // A borrow lifetime introduces a type. A lifetime bound ends one.
+                && !matches!(self.header.as_slice(), [.., borrow, lifetime]
+                    if lifetime.kind == TokenKind::Lifetime && matches!(borrow.spelling(self.file.text), "&" | "&&"));
             // Negative constant arguments start with a separate minus.
             let negative = self.angle_depth != 0 && matches!(prev, Some("<" | ","));
+            let mut limits = self.remaining();
+            limits.max_tokens += 1; // Include the current angle token in the probe.
             let comparison = self.angle_depth == 0
                 && matches!(word, "<" | "<<")
                 && prev != Some("::")
-                && !self.cast_angles.closes(
-                    self.file.text,
-                    token.span.start(),
-                    Limits {
-                        max_tokens: self.limits.max_tokens - (self.file.tokens.len() - 1),
-                        max_nesting: self.limits.max_nesting - depth,
-                    },
-                );
+                && !self
+                    .cast_angles
+                    .closes(self.file.text, token.span.start(), limits);
             if depth < start
                 || comparison
                 || binary
                 || (word == "-" && !negative)
                 || (matches!(word, ">" | ">>") && self.angle_depth < word.len())
                 || ends_cast(word)
-                || (word == "+" && self.angle_depth == 0 && self.result_paths.is_empty())
+                || (word == "+"
+                    && self.angle_depth == 0
+                    && self.result_paths.is_empty()
+                    && !(bounds && self.next_bound(token)))
                 || (word == "," && depth == start && self.angle_depth == 0)
             {
                 self.local = None;
                 self.angle_depth = 0;
                 self.result_paths.clear();
+            } else if self.angle_depth == 0
+                && self.result_paths.is_empty()
+                && matches!(word, "dyn" | "impl")
+            {
+                self.local = Some(Cast {
+                    depth: start,
+                    bounds: true,
+                });
             }
         }
         let change = angle_change(word);
@@ -909,7 +964,10 @@ impl<'a> Parser<'a> {
                 {
                     Some(Type)
                 }
-                (None, "as") => Some(Cast { depth }),
+                (None | Some(Cast { .. }), "as") => Some(Cast {
+                    depth,
+                    bounds: false,
+                }),
                 (_, "=" | ">=" | ">>=") => None,
                 (current, _) => current,
             };
