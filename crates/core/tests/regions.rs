@@ -1202,6 +1202,7 @@ fn operators_in_type_arguments_are_local_to_their_argument() {
             "-1",
             "A, /* const */ - 2",
             "Outer<<T as Tr>::Inner<-1>>",
+            "F<T> + Copy",
             "[u8; N - 1]",
             "[u8; N >> 1]",
             "fn([T; n / 2]) -> U",
@@ -1490,5 +1491,130 @@ fn nested_macro_results_do_not_end_enclosing_bounds() {
             };
             assert_eq!(regions, want, "{text}");
         }
+    }
+}
+
+#[test]
+fn nested_result_bound_lists_close_one_macro_path_at_a_time() {
+    for bound in [
+        "Fn(B) -> G(C) -> dyn T + 'a !(hidden(,p))",
+        "Fn(B) -> G<l>(C) -> impl T + !(hidden(,p))",
+        "Fn(B) -> G(C) -> dyn Fn(D) -> H(E) -> impl T + 'a !(p) + 'b !(q)",
+        "Fn(B) -> G(C) -> dyn Fn(D) -> M!(p) + 'a !(q)",
+        "Fn(B) -> G(C) -> dyn Fn(D) -> dyn T + 'a !(q)",
+        "Trait<H(A) -> dyn T + 'a !(p)>",
+    ] {
+        for usage in [
+            "|x: (@, T)| {x}",
+            "|| -> W<@> { v }",
+            "v as @ + ![prove!{live}][0]",
+        ] {
+            let ty =
+                format!("F(A) -> dyn {bound} + 'z !(hidden(,x) fn phantom() {{}} prove!{{fake}})");
+            let text = format!(
+                "fn f() {{ let y = {}; prove!{{tail}}; }}",
+                usage.replace('@', &ty)
+            );
+            let file = clean(&text);
+            assert_eq!(
+                file.macro_groups().len(),
+                bound.matches('!').count() + 1,
+                "{text}"
+            );
+            assert_eq!(file.items().len(), 1, "{text}");
+            let proofs: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| part(&text, r.interior))
+                .collect();
+            let want = if usage.contains("live") {
+                vec!["live", "tail"]
+            } else {
+                vec!["tail"]
+            };
+            assert_eq!(proofs, want, "{text}");
+        }
+    }
+}
+
+#[test]
+fn casts_keep_type_macros_named_prove_opaque() {
+    let payload = "(hidden(,p) fn phantom() {} prove!{fake})";
+    for ty in [
+        "@",
+        "W::<@>",
+        "W<@>",
+        "W < (@, U) >",
+        "W<fn(@) -> U>",
+        "(U, @)",
+        "fn(@)",
+        "fn() -> @",
+        "*const @",
+        "&'a mut @",
+        "[ @; 2 ]",
+        "<@ as Tr>::Assoc",
+        "W<Outer<@>>",
+        "W<[@; N >> 1]>",
+        "F(@) -> T",
+    ] {
+        let target = ty.replace('@', &format!("prove!{payload}"));
+        let text = format!(
+            "fn f() {{ let y = |x: [T; v as {target}]| ensures {{goal}} {{ prove!{{body}} }}; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        let group = &file.tokens()[file.macro_groups()[0].clone()];
+        assert_eq!(
+            &text[group[0].span.start() as usize..group.last().unwrap().span.end() as usize],
+            payload
+        );
+        let proofs: Vec<_> = file
+            .regions()
+            .iter()
+            .map(|r| part(&text, r.interior))
+            .collect();
+        assert_eq!(proofs, ["goal", "body"], "{text}");
+    }
+}
+
+#[test]
+fn proofs_after_a_cast_are_expressions_outside_its_type() {
+    for expr in [
+        "v as F << test(prove!{live}) >> 2",
+        "v as F < test(prove!{live}) | y > 2",
+        "v as F < test(prove!{live}) + y > 2",
+        "v as F<U> | prove!{live}",
+        "|| -> X<{ v as T < prove!{live} }> { x }",
+        "|| -> [T; v as T < prove!{live}] { x }",
+        "v as F < prove!{live}",
+        "v as F < (prove!{live}, U)",
+        "v as F < test(prove!{live}) && d > ![true]",
+        "v as W<([T; prove!{live}], U)>",
+        "v as W::<{ prove!{live} }>",
+        "v as W<T> + prove!{live}",
+        "v as T | prove!{live}",
+        "v as T ^ prove!{live}",
+        "v as T <= prove!{live}",
+        "v as T % prove!{live}",
+        "v as T << prove!{live}",
+        "v as T >> prove!{live}",
+        "v as T && f(prove!{live})",
+        "v as T + (prove!{live})",
+        "v as F(A) -> dyn Fn(B) -> dyn T + 'a !(safe) + ![prove!{live}][0]",
+    ] {
+        let text = format!("fn f() {{ let x = {expr}; }}");
+        let file = clean(&text);
+        let regions: Vec<_> = file
+            .regions()
+            .iter()
+            .map(|r| part(&text, r.interior))
+            .collect();
+        assert_eq!(regions, ["live"], "{text}");
+        assert_eq!(
+            file.macro_groups().len(),
+            usize::from(expr.contains("(safe)")),
+            "{text}"
+        );
     }
 }

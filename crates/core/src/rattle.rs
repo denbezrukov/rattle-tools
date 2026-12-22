@@ -81,7 +81,7 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         header: Vec::new(),
         angle_depth: 0,
         generic_close: None,
-        result_bounds: None,
+        result_paths: Vec::new(),
         local: None,
         type_groups: Vec::new(),
         damaged_header: false,
@@ -89,7 +89,8 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         uncertain: false,
         pending: None,
         location: Location::default(),
-        nesting: limits.max_nesting,
+        limits,
+        cast_angles: CastAngles::default(),
     }
     .run()
 }
@@ -144,16 +145,14 @@ enum Local {
     Binding,
     Alias,
     Type,
-    Cast { depth: usize, shift: bool },
+    Cast { depth: usize },
 }
 
-// Track the outermost dyn or impl result in this delimiter group.
-// In F(A) -> dyn Fn(B) -> M!(...) + 'a !(...), the first macro
-// belongs to a nested result path. The second closes F's type path.
-#[derive(Clone, Copy)]
-struct ResultBounds {
+// Each path inside a bound list can take its own macro suffix. For instance,
+// F(A) -> dyn Fn(B) -> G(C) -> dyn T !(x) + 'a !(y) closes G and then F.
+struct ResultPath {
     angles: usize,
-    nested_paths: usize,
+    bounds: bool,
 }
 
 // Entering an expression (e.g. an array length) can reset the header.
@@ -161,8 +160,114 @@ struct ResultBounds {
 struct TypeContext {
     local: Option<Local>,
     angles: usize,
-    result_bounds: Option<ResultBounds>,
+    result_paths: Vec<ResultPath>,
     declaration: Option<Declaration>,
+}
+
+// An operator can end a cast before an apparent closing angle.
+// '&', '*', '+' and '-' depend on the preceding type or bound.
+fn ends_cast(word: &str) -> bool {
+    matches!(word, "||" | "/" | "%" | "=>" | "." | "|" | "^" | "..")
+        || (word.ends_with('=') && !matches!(word, "=" | ">=" | ">>="))
+}
+
+// A plain '<' after a cast can also begin the right operand of a
+// comparison. Only commit to a type argument list if it closes at the
+// same delimiter depth. Remember nested pairs so even casts inside
+// other casts never scan the same suffix repeatedly.
+#[derive(Default)]
+struct CastAngles {
+    through: u32,
+    pairs: Vec<(u32, bool)>,
+}
+
+impl CastAngles {
+    fn closes(&mut self, text: &str, start: u32, limits: Limits) -> bool {
+        if start >= self.through {
+            self.scan(text, start, limits);
+        }
+        while self.pairs.pop_if(|(at, _)| *at < start).is_some() {}
+        self.pairs.last() == Some(&(start, true))
+    }
+
+    fn scan(&mut self, text: &str, start: u32, limits: Limits) {
+        #[derive(Clone, Copy)]
+        struct Open {
+            depth: usize,
+            pair: usize,
+            bounds: bool,
+        }
+
+        let rest = &text[start as usize..];
+        let mut cursor = TokenCursor::new(rest, limits);
+        let mut pending = Vec::new();
+        let mut operand = false;
+        self.pairs.clear();
+        loop {
+            let outer = cursor.depth();
+            let Some(t) = cursor.next_token(Language::Rattle) else {
+                break;
+            };
+            if matches!(t.kind, TokenKind::Eof | TokenKind::Unscanned) {
+                break;
+            }
+            self.through = start + t.span.end();
+            if t.is_trivia() {
+                continue;
+            }
+            let depth = cursor.depth();
+            let word = t.spelling(rest);
+            let change = angle_change(word);
+            if change > 0 {
+                let open = Open {
+                    depth,
+                    pair: self.pairs.len(),
+                    bounds: false,
+                };
+                self.pairs.push((start + t.span.start(), false));
+                pending.extend(std::iter::repeat_n(open, change as usize));
+            } else if change < 0 {
+                let mut last = None;
+                for _ in change..0 {
+                    if let Some(open) = pending.pop_if(|p| p.depth == depth) {
+                        // M<<T as Tr>::Item> closes the qualifier separately.
+                        // A single >> opposite << is a shift expression.
+                        self.pairs[open.pair].1 = last != Some(open.pair)
+                            && pending.last().is_none_or(|p| p.pair != open.pair);
+                        last = Some(open.pair);
+                    }
+                }
+                // During recovery, keep a nested type such as F<T> + Copy
+                // inside the surrounding macro path even with a missing dyn.
+                if let Some(parent) = pending.last_mut().filter(|p| p.depth == depth) {
+                    parent.bounds = true;
+                }
+            } else if matches!(word, ")" | "]" | "}") {
+                if outer == 0 {
+                    break;
+                }
+                while pending.pop_if(|p| p.depth > depth).is_some() {}
+            } else if let Some(open) = pending.last_mut().filter(|p| p.depth == depth) {
+                if word == ";"
+                    || ends_cast(word)
+                    || (operand && matches!(word, "&&" | "&" | "*"))
+                    || (word == "+" && !open.bounds)
+                {
+                    while pending.pop_if(|p| p.depth == depth).is_some() {}
+                } else if word == "," {
+                    open.bounds = false;
+                } else if matches!(word, "impl" | "dyn" | ":") {
+                    open.bounds = true;
+                }
+            }
+            if pending.is_empty() {
+                break;
+            }
+            operand = (t.is_name() && !matches!(word, "as" | "mut" | "const" | "pin"))
+                || matches!(word, ")" | "]" | "}" | ">" | ">>");
+        }
+        self.pairs.reverse();
+    }
 }
 
 struct TypeGroup {
@@ -179,7 +284,7 @@ struct Parser<'a> {
     angle_depth: usize,
     // Distinguish the end of type arguments from a comparison or shift.
     generic_close: Option<Span>,
-    result_bounds: Option<ResultBounds>,
+    result_paths: Vec<ResultPath>,
     local: Option<Local>,
     type_groups: Vec<TypeGroup>,
     damaged_header: bool,
@@ -189,7 +294,8 @@ struct Parser<'a> {
     // A signature remains pending across any number of clauses.
     pending: Option<usize>,
     location: Location,
-    nesting: usize,
+    limits: Limits,
+    cast_angles: CastAngles,
 }
 
 impl<'a> Parser<'a> {
@@ -220,15 +326,8 @@ impl<'a> Parser<'a> {
                     let start = self.file.tokens.len() - 1;
                     let end = self.group(t);
                     self.file.opaque.push(start..self.file.tokens.len());
-                    if let Some(bounds) = &mut self.result_bounds
-                        && bounds.angles == self.angle_depth
-                    {
-                        if bounds.nested_paths == 0 {
-                            self.result_bounds = None;
-                        } else {
-                            bounds.nested_paths -= 1;
-                        }
-                    }
+                    self.result_paths
+                        .pop_if(|path| path.angles == self.angle_depth);
                     if self.declaration_kind.is_some()
                         || self.angle_depth != 0
                         || self.local.is_some()
@@ -258,7 +357,8 @@ impl<'a> Parser<'a> {
                     || self.in_type_argument() =>
                 {
                     // A record pattern or const argument, not a clause or body.
-                    self.block(t, Some(self.type_context()));
+                    let resume = self.take_type_context();
+                    self.block(t, Some(resume));
                 }
                 "{" => self.open(t),
                 "}" => self.close(t),
@@ -384,7 +484,7 @@ impl<'a> Parser<'a> {
         if last.kind == TokenKind::Lifetime {
             // A lifetime bound can end the result. A borrow before the
             // never type and a break label both need their following bang.
-            return self.result_bounds.is_some()
+            return self.in_result_bounds()
                 && before
                     .last()
                     .is_some_and(|t| matches!(t.spelling(text), "+" | "dyn" | "impl"));
@@ -392,7 +492,7 @@ impl<'a> Parser<'a> {
         match last.spelling(text) {
             ")" | "]" | "}" => true,
             // A bound list permits a trailing plus.
-            "+" | "dyn" | "impl" => self.result_bounds.is_some(),
+            "+" | "dyn" | "impl" => self.in_result_bounds(),
             // In F(T) -> &! !{...} the first bang is the never type.
             "!" => Self::follows_arrow(text, before),
             _ => false,
@@ -415,13 +515,7 @@ impl<'a> Parser<'a> {
                     || match name.spelling(text) {
                         // A type named prove is a macro. An array length
                         // or const expression has its own expression context.
-                        "prove" => {
-                            self.in_signature()
-                                || self.local == Some(Local::Type)
-                                || (self.angle_depth > 0
-                                    && !matches!(self.local, Some(Local::Cast { .. })))
-                                || self.in_type_path() && Self::follows_arrow(text, before)
-                        }
+                        "prove" => self.in_type_path(),
                         // A bang can also be negation or the never type,
                         // including after a borrow, pointer or impl's 'for'.
                         "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else"
@@ -510,7 +604,9 @@ impl<'a> Parser<'a> {
                     | "while" | "match" | "yield",
                 ) => true,
                 Some(")" | "]" | "}" | "?" | "." | "::") => false,
-                Some(_) => previous.is_some_and(|t| t.kind == TokenKind::Punctuation),
+                Some(_) => previous.is_some_and(|t| {
+                    t.kind == TokenKind::Punctuation && self.generic_close != Some(t.span)
+                }),
             };
         self.declaration_kind = match word {
             "async" => Some(AfterParameters),
@@ -577,7 +673,7 @@ impl<'a> Parser<'a> {
         self.header.clear();
         self.angle_depth = 0;
         self.generic_close = None;
-        self.result_bounds = None;
+        self.result_paths.clear();
         self.local = None;
         self.damaged_header = false;
         self.declaration_kind = None;
@@ -609,11 +705,11 @@ impl<'a> Parser<'a> {
             )
     }
 
-    fn type_context(&self) -> TypeContext {
+    fn take_type_context(&mut self) -> TypeContext {
         TypeContext {
             local: self.local,
             angles: self.angle_depth,
-            result_bounds: self.result_bounds,
+            result_paths: std::mem::take(&mut self.result_paths),
             declaration: self.declaration_kind,
         }
     }
@@ -621,7 +717,7 @@ impl<'a> Parser<'a> {
     fn restore_type(&mut self, context: TypeContext) {
         self.local = context.local;
         self.angle_depth = context.angles;
-        self.result_bounds = context.result_bounds;
+        self.result_paths = context.result_paths;
         self.declaration_kind = context.declaration;
     }
 
@@ -632,9 +728,10 @@ impl<'a> Parser<'a> {
         {
             return false;
         }
+        let resume = self.take_type_context();
         self.type_groups.push(TypeGroup {
             depth: self.cursor.depth(),
-            resume: self.type_context(),
+            resume,
         });
         if self.declaration_kind.take().is_some()
             || (self.angle_depth > 0 && !matches!(self.local, Some(Local::Cast { .. })))
@@ -642,7 +739,6 @@ impl<'a> Parser<'a> {
             self.local = Some(Local::Type);
         }
         self.angle_depth = 0;
-        self.result_bounds = None;
         true
     }
 
@@ -676,32 +772,52 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.spelling(self.file.text) == "::")
     }
 
+    fn in_result_bounds(&self) -> bool {
+        self.result_paths
+            .last()
+            .is_some_and(|path| path.angles == self.angle_depth && path.bounds)
+    }
+
     fn track_result_bounds(&mut self, token: Token, word: &str) {
-        let text = self.file.text;
-        if let Some(bounds) = &mut self.result_bounds {
-            if self.angle_depth != bounds.angles {
-                return;
-            }
-            // A trait's function segment can itself return a macro type.
-            // A plus starts a new bound, ending all its nested result paths.
-            let starts_path = match word {
-                "<" | "<<" | "::" => true,
-                "mut" | "const" | "pin" | "impl" | "dyn" | "fn" | "for" | "unsafe" | "extern"
-                | "_" => false,
-                _ => token.is_name(),
-            };
-            if word == "+" {
-                bounds.nested_paths = 0;
-            } else if starts_path && Self::follows_arrow(text, &self.header) {
-                bounds.nested_paths += 1;
-            }
-        } else if matches!(word, "dyn" | "impl")
-            && self.in_type_path()
-            && Self::follows_arrow(text, &self.header)
+        let angles = self.angle_depth;
+        if word == "+" {
+            // A new bound finishes any unconsumed result paths of the
+            // previous bound, up to the nearest enclosing bound list.
+            while self
+                .result_paths
+                .pop_if(|p| p.angles == angles && !p.bounds)
+                .is_some()
+            {}
+            return;
+        }
+        let bounds = matches!(word, "dyn" | "impl");
+        let starts_path = match word {
+            "<" | "<<" | "::" => true,
+            "mut" | "const" | "pin" | "fn" | "for" | "unsafe" | "extern" | "_" => false,
+            _ => token.is_name(),
+        };
+        if !starts_path
+            || !self.in_type_path()
+            || !Self::follows_arrow(self.file.text, &self.header)
         {
-            self.result_bounds = Some(ResultBounds {
-                angles: self.angle_depth,
-                nested_paths: 0,
+            return;
+        }
+        if let Some(parent) = self.result_paths.last_mut().filter(|p| p.angles == angles) {
+            // A trait path in a bound has no macro suffix of its own.
+            // A dyn or impl result continues the current path, whereas
+            // a named result type introduces a distinct path.
+            if bounds {
+                parent.bounds = true;
+            } else {
+                self.result_paths.push(ResultPath {
+                    angles,
+                    bounds: false,
+                });
+            }
+        } else if bounds {
+            self.result_paths.push(ResultPath {
+                angles,
+                bounds: true,
             });
         }
     }
@@ -713,11 +829,7 @@ impl<'a> Parser<'a> {
         use Local::*;
         let depth = self.cursor.depth();
         self.track_result_bounds(token, word);
-        if let Some(Cast {
-            depth: start,
-            shift,
-        }) = self.local
-        {
+        if let Some(Cast { depth: start }) = self.local {
             let prev = self.header.last().map(|t| t.spelling(self.file.text));
             let binary = matches!(word, "&&" | "&" | "*")
                 && !matches!(
@@ -744,29 +856,29 @@ impl<'a> Parser<'a> {
                     .is_some_and(|t| t.kind == TokenKind::Lifetime);
             // Negative constant arguments start with a separate minus.
             let negative = self.angle_depth != 0 && matches!(prev, Some("<" | ","));
+            let comparison = self.angle_depth == 0
+                && matches!(word, "<" | "<<")
+                && prev != Some("::")
+                && !self.cast_angles.closes(
+                    self.file.text,
+                    token.span.start(),
+                    Limits {
+                        max_tokens: self.limits.max_tokens - (self.file.tokens.len() - 1),
+                        max_nesting: self.limits.max_nesting - depth,
+                    },
+                );
             if depth < start
+                || comparison
                 || binary
                 || (word == "-" && !negative)
                 || (matches!(word, ">" | ">>") && self.angle_depth < word.len())
-                || matches!(word, "==" | "!=" | "||" | "/" | "%" | "=>" | ".")
-                || (word == "+" && self.angle_depth == 0 && self.result_bounds.is_none())
+                || ends_cast(word)
+                || (word == "+" && self.angle_depth == 0 && self.result_paths.is_empty())
                 || (word == "," && depth == start && self.angle_depth == 0)
-                || (shift && self.angle_depth == 2 && word == ">>")
             {
                 self.local = None;
                 self.angle_depth = 0;
-                self.result_bounds = None;
-            } else if self.angle_depth == 0 && word == "<<" && prev != Some("::") {
-                self.local = Some(Cast {
-                    depth: start,
-                    shift: true,
-                });
-            } else if shift && matches!(word, ">" | ">>") && self.angle_depth == word.len() + 1 {
-                // A qualified type argument as in M<<T as Tr>::Item>.
-                self.local = Some(Cast {
-                    depth: start,
-                    shift: false,
-                });
+                self.result_paths.clear();
             }
         }
         let change = angle_change(word);
@@ -776,13 +888,14 @@ impl<'a> Parser<'a> {
         if change < 0 || (change > 0 && self.starts_type_arguments()) {
             self.angle_depth = self.angle_depth.saturating_add_signed(change);
         }
-        if self.result_bounds.is_some_and(|bounds| {
-            self.angle_depth < bounds.angles
-                || self.angle_depth == bounds.angles
-                    && matches!(word, "," | "=" | ">=" | ">>=" | "|" | "where" | "as")
-        }) {
-            self.result_bounds = None;
-        }
+        let ends_list = matches!(word, "," | "=" | ">=" | ">>=" | "|" | "where" | "as");
+        while self
+            .result_paths
+            .pop_if(|path| {
+                path.angles > self.angle_depth || (ends_list && path.angles == self.angle_depth)
+            })
+            .is_some()
+        {}
         if self.angle_depth == 0 && !self.in_signature() {
             self.local = match (self.local, word) {
                 (_, "let" | "static") => Some(Binding),
@@ -796,10 +909,7 @@ impl<'a> Parser<'a> {
                 {
                     Some(Type)
                 }
-                (None, "as") => Some(Cast {
-                    depth,
-                    shift: false,
-                }),
+                (None, "as") => Some(Cast { depth }),
                 (_, "=" | ">=" | ">>=") => None,
                 (current, _) => current,
             };
@@ -920,7 +1030,7 @@ impl<'a> Parser<'a> {
             return;
         }
 
-        let resume = (self.local == Some(Local::Binding)).then(|| self.type_context());
+        let resume = (self.local == Some(Local::Binding)).then(|| self.take_type_context());
         self.block(open, resume);
     }
 
@@ -973,7 +1083,7 @@ impl<'a> Parser<'a> {
         {}
         let body = &self.file.text[block.open.end() as usize..t.span.end() as usize];
         if block.check_body
-            && let Err(cause) = check_host(body, self.nesting - block.host_depth, false)
+            && let Err(cause) = check_host(body, self.limits.max_nesting - block.host_depth, false)
         {
             self.uncertain = true;
             if let Some(id) = block.item {
@@ -1054,7 +1164,7 @@ impl<'a> Parser<'a> {
             && nested
             && let Err(cause) = check_host(
                 &text[start as usize..=end as usize],
-                self.nesting - host_depth,
+                self.limits.max_nesting - host_depth,
                 true,
             )
         {
