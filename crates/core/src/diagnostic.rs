@@ -27,6 +27,8 @@ pub enum DiagnosticCause {
     UnbalancedGuest,
     UnbalancedGroup,
     BodyBoundary,
+    ExpectedExpression,
+    BodySourceMismatch,
     ExpectedBody,
     ExpectedParameters,
     TokenLimit,
@@ -66,6 +68,14 @@ impl DiagnosticCause {
             Self::ExpectedParameters => (
                 "syntax.expectedParameters",
                 "Expected a function parameter list",
+            ),
+            Self::ExpectedExpression => (
+                "syntax.expectedExpression",
+                "Expected an argument before this comma",
+            ),
+            Self::BodySourceMismatch => (
+                "scope.unsupported",
+                "The parsed file belongs to different source text",
             ),
             Self::ExpectedBody => ("syntax.expectedBody", "Expected a body or semicolon"),
             Self::TokenLimit => ("resource.limit", "Token limit exceeded"),
