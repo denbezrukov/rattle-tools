@@ -2436,3 +2436,116 @@ fn an_empty_bound_list_leaves_both_the_keyword_and_label() {
         assert_eq!(part(&text, clause.name.unwrap()), "spec");
     }
 }
+
+#[test]
+fn a_typed_closure_can_end_its_bounds_before_a_named_clause() {
+    for ty in [
+        "dyn",
+        "impl",
+        "dyn T +",
+        "impl Trait +",
+        "F(X) -> dyn T +",
+        "dyn T + ?spec",
+        "dyn T + for<'a> spec<'a>",
+        "&'a spec",
+    ] {
+        let closure =
+            format!("|| -> {ty} /* result */ requires* spec {{pre}} {{ prove!{{inner}}; x }}");
+        for (prefix, suffix, body) in [
+            ("fn f() { match ", " { _ => n } }", None),
+            (
+                "fn f<level l>() where l >= ",
+                " ensures {post} { prove!{outer}; }",
+                Some("{ prove!{outer}; }"),
+            ),
+        ] {
+            let text = format!("{prefix}{closure}{suffix}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                body.unwrap_or(&text["fn f() ".len()..]),
+                "{text}"
+            );
+            assert!(file.macro_groups().is_empty(), "{text}");
+            let mut expected = vec![(RegionKind::Requires, "pre"), (RegionKind::Proof, "inner")];
+            if body.is_some() {
+                expected.extend([(RegionKind::Ensures, "post"), (RegionKind::Proof, "outer")]);
+            }
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| {
+                    assert_eq!(part(&text, r.owner), "f");
+                    (r.kind, part(&text, r.interior))
+                })
+                .collect();
+            assert_eq!(actual, expected, "{text}");
+            let first = &file.regions()[0];
+            assert_eq!(part(&text, first.keyword), "requires");
+            assert!(first.starred);
+            assert_eq!(first.name.map(|span| part(&text, span)), Some("spec"));
+        }
+    }
+}
+
+#[test]
+fn contextual_clauses_after_empty_result_bounds_keep_their_names() {
+    for ty in ["dyn", "impl", "dyn T +", "impl T +"] {
+        for prefix in [
+            "fn f() { match || -> ",
+            "fn f<level l, T>() where l >= { n }, T: F(X) -> ",
+        ] {
+            let suffix = if prefix.contains("match") {
+                " { _ => n } }"
+            } else {
+                ""
+            };
+            let text = format!("{prefix}{ty} always spec {{goal}} {{ prove!{{shown}}; }}{suffix}");
+            let file = clean(&text);
+            let [clause, proof] = file.regions() else {
+                panic!("{text} {:?}", file.regions())
+            };
+            assert_eq!(clause.kind, RegionKind::Always, "{text}");
+            assert_eq!(part(&text, clause.name.unwrap()), "spec");
+            assert_eq!(part(&text, clause.interior), "goal");
+            assert_eq!(proof.kind, RegionKind::Proof);
+            assert_eq!(part(&text, proof.interior), "shown");
+        }
+    }
+}
+
+#[test]
+fn nested_bound_separators_differ_from_addition_after_a_cast() {
+    for ty in [
+        "dyn",
+        "F(A) -> impl",
+        "dyn F(A) -> dyn T + +",
+        "F(A) -> impl G(B) -> dyn T + +",
+        "F(A) -> dyn G(B) -> H(C) -> impl T + /* outer */ +",
+        "F(A) -> impl G(B) -> dyn H(C) -> impl T + + +",
+        "F(A) -> impl G(B) -> dyn +",
+    ] {
+        for rhs in ["", " + { prove!{rhs}; x }", " + || -> T { prove!{rhs}; x }"] {
+            let text = format!(
+                "fn f<level l>() where l >= v as {ty}{rhs} requires {{pre}} {{ prove!{{outer}}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{outer}; }",
+                "{text}"
+            );
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            let mut expected = vec![(RegionKind::Requires, "pre"), (RegionKind::Proof, "outer")];
+            if !rhs.is_empty() {
+                expected.insert(0, (RegionKind::Proof, "rhs"));
+            }
+            assert_eq!(actual, expected, "{text}");
+        }
+    }
+}

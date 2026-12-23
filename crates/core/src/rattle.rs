@@ -184,7 +184,8 @@ enum Local {
 // F(A) -> dyn Fn(B) -> G(C) -> dyn T !(x) + 'a !(y) closes G and then F.
 struct ResultPath {
     angles: usize,
-    bounds: bool,
+    // Several trait results may share one path with one possible macro suffix.
+    lists: usize,
 }
 
 // Entering an expression (e.g. an array length) can reset the header.
@@ -770,6 +771,12 @@ impl<'a> Parser<'a> {
         )
     }
 
+    // A bound list can be empty, and a final plus need not be followed
+    // by another trait. In either case the next word can start a clause.
+    fn optional_bound(word: &str) -> bool {
+        matches!(word, "dyn" | "impl" | "+")
+    }
+
     fn clause(&self) -> Option<Introducer> {
         let text = self.file.text;
         let mut header = self.header.as_slice();
@@ -784,14 +791,14 @@ impl<'a> Parser<'a> {
                 false,
             ));
         }
-        // A level predicate suspends its declaration. When it resumes,
-        // match the clause against the remaining where list. In
-        // `logic spec spec {p}` only the second spec introduces the clause.
-        if self.declaration_kind == Some(Declaration::Function)
+        // A typed closure and a resumed where list can both end in a
+        // result type. Only the where list also has logic predicates.
+        // In `logic spec spec {p}` the second spec introduces the clause.
+        let predicates = self.declaration_kind == Some(Declaration::Function)
             && header
                 .first()
-                .is_some_and(|t| matches!(t.spelling(text), "," | "logic"))
-        {
+                .is_some_and(|t| matches!(t.spelling(text), "," | "logic"));
+        if predicates || self.declaration_kind == Some(Declaration::InlineContract) {
             let mut start = 0;
             for (i, t) in header.iter().enumerate() {
                 if i < start {
@@ -799,11 +806,12 @@ impl<'a> Parser<'a> {
                 }
                 let before = &header[start..i];
                 let word = t.spelling(text);
-                // A trait list may be empty or end with a trailing plus.
-                let bound = before
-                    .last()
-                    .is_some_and(|p| matches!(p.spelling(text), ":" | "+"));
-                if word == "logic"
+                let bound = before.last().is_some_and(|p| {
+                    let prev = p.spelling(text);
+                    Self::optional_bound(prev) || (predicates && prev == ":")
+                });
+                if predicates
+                    && word == "logic"
                     && (bound || !expects_type(text, before))
                     && header
                         .get(i + 1)
@@ -1019,17 +1027,35 @@ impl<'a> Parser<'a> {
     fn in_result_bounds(&self) -> bool {
         self.result_paths
             .last()
-            .is_some_and(|path| path.angles == self.angle_depth && path.bounds)
+            .is_some_and(|path| path.angles == self.angle_depth && path.lists != 0)
     }
 
     fn track_result_bounds(&mut self, token: Token, word: &str) {
         let angles = self.angle_depth;
         if word == "+" {
+            // No bound was supplied after a previous plus, dyn or impl.
+            // Close just that list before offering this plus to its parent.
+            // At the root of a cast it is instead the addition operator.
+            if self
+                .header
+                .last()
+                .is_some_and(|t| Self::optional_bound(t.spelling(self.file.text)))
+            {
+                if let Some(path) = self
+                    .result_paths
+                    .last_mut()
+                    .filter(|p| p.angles == angles && p.lists != 0)
+                {
+                    path.lists -= 1;
+                } else if angles == 0 && matches!(self.local, Some(Local::Cast { .. })) {
+                    self.local = None;
+                }
+            }
             // A new bound finishes any unconsumed result paths of the
             // previous bound, up to the nearest enclosing bound list.
             while self
                 .result_paths
-                .pop_if(|p| p.angles == angles && !p.bounds)
+                .pop_if(|p| p.angles == angles && p.lists == 0)
                 .is_some()
             {}
             return;
@@ -1054,18 +1080,12 @@ impl<'a> Parser<'a> {
             // A dyn or impl result continues the current path, whereas
             // a named result type introduces a distinct path.
             if bounds {
-                parent.bounds = true;
+                parent.lists += 1;
             } else {
-                self.result_paths.push(ResultPath {
-                    angles,
-                    bounds: false,
-                });
+                self.result_paths.push(ResultPath { angles, lists: 0 });
             }
         } else if bounds {
-            self.result_paths.push(ResultPath {
-                angles,
-                bounds: true,
-            });
+            self.result_paths.push(ResultPath { angles, lists: 1 });
         }
     }
 
@@ -1117,7 +1137,7 @@ impl<'a> Parser<'a> {
                     .cast_angles
                     .closes(self.file.text, token.span.start(), limits)
             });
-        let trailing_plus = word == "+" && prev != Some("+") && (bounds || self.in_result_bounds());
+        let trailing_plus = word == "+" && (bounds || self.in_result_bounds());
         if self.angle_depth == 0 && (word == "!" || trailing_plus) {
             self.cast_end = Some(token.span);
         }
@@ -1129,8 +1149,8 @@ impl<'a> Parser<'a> {
             || ends_cast(word)
             || (word == "+"
                 && self.angle_depth == 0
-                && (prev == Some("+")
-                    || (self.result_paths.is_empty() && !(bounds && self.next_bound(token)))))
+                && self.result_paths.is_empty()
+                && !(bounds && self.next_bound(token)))
             || (word == "," && depth == start && self.angle_depth == 0)
         {
             self.local = None;
@@ -1276,7 +1296,7 @@ impl<'a> Parser<'a> {
         let prev = self.previous_token();
         let text = self.file.text;
         if matches!(self.local, Some(Local::Cast { .. }))
-            && prev.is_some_and(|t| !matches!(t.spelling(text), "dyn" | "impl" | "+"))
+            && prev.is_some_and(|t| !Self::optional_bound(t.spelling(text)))
             && expects_type(text, &self.header)
         {
             return false;
