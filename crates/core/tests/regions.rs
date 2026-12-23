@@ -1782,6 +1782,11 @@ fn the_never_type_ends_a_cast_operand() {
 #[test]
 fn comparisons_after_a_complete_cast_type_do_not_take_later_angles() {
     for ty in [
+        "dyn",
+        "impl",
+        "F(A) -> dyn",
+        "dyn F(A) -> impl",
+        "&pin mut dyn",
         "!",
         "_",
         "(T)",
@@ -1814,6 +1819,9 @@ fn comparisons_after_a_complete_cast_type_do_not_take_later_angles() {
     for ty in [
         "M<prove!{hidden}>",
         "M::<prove!{hidden}>",
+        "dyn M<prove!{hidden}>",
+        "impl M<prove!{hidden}>",
+        "F(A) -> dyn M<prove!{hidden}>",
         "<prove!{hidden} as Tr>::Name",
         "&'a <prove!{hidden} as Tr>::Name",
         "F() -> <prove!{hidden}>::Name",
@@ -2546,6 +2554,38 @@ fn nested_bound_separators_differ_from_addition_after_a_cast() {
                 expected.insert(0, (RegionKind::Proof, "rhs"));
             }
             assert_eq!(actual, expected, "{text}");
+        }
+    }
+}
+
+#[test]
+fn empty_trait_bounds_leave_comparisons_in_the_level_expression() {
+    for ty in ["dyn", "impl", "dyn Fn(A) -> impl", "F(A) -> dyn", "dyn X +"] {
+        for expr in [
+            "n as @ < prove!{rhs} >> 1",
+            "g(n as @ < a, b > ![prove!{rhs}])",
+            "g(n as @ < a, b > !{prove!{rhs}; true})",
+        ] {
+            let text = format!(
+                "fn f<level l>() where l >= {} ensures {{goal}} {{ prove!{{tail}}; }}",
+                expr.replace('@', ty)
+            );
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            assert_eq!(
+                actual,
+                [
+                    (RegionKind::Proof, "rhs"),
+                    (RegionKind::Ensures, "goal"),
+                    (RegionKind::Proof, "tail")
+                ],
+                "{text}"
+            );
         }
     }
 }

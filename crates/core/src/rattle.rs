@@ -1118,10 +1118,11 @@ impl<'a> Parser<'a> {
             && !borrow_lifetime;
         // Negative constant arguments start with a separate minus.
         let negative = self.angle_depth != 0 && matches!(prev, Some("<" | ","));
-        // A completed argument list, grouped type or terminal bound
-        // cannot take another '<'. A shift or a later argument may
-        // supply a misleading closing angle in the same expression.
-        let complete = matches!(prev, Some("!" | "_" | ")" | "]" | "}" | ">" | ">>" | "+"))
+        // A trait bound cannot start with a type qualifier. An angle after
+        // dyn, impl or a trailing plus therefore starts an operator, even
+        // if a shift or a later argument supplies a matching '>'.
+        let complete = prev.is_some_and(Self::optional_bound)
+            || matches!(prev, Some("!" | "_" | ")" | "]" | "}" | ">" | ">>"))
             || (!borrow_lifetime
                 && self
                     .header
