@@ -894,6 +894,9 @@ fn never_type_behind_a_pointer_or_reference_preserves_the_body() {
         "&!",
         "&mut !",
         "&'a mut !",
+        "&'a !",
+        "F(A) -> &'a !",
+        "F(A) -> dyn Fn() -> &'a !",
         "*const !",
         "*mut !",
         "fn() -> !",
@@ -1014,6 +1017,1575 @@ fn implementation_declarations_survive_prefixes() {
             assert_eq!(item.kind, ItemKind::Impl, "{text}");
             assert_eq!(part(&text, item.name), "Real", "{text}");
             assert_eq!(part(&text, item.body.unwrap()), "{}");
+        }
+    }
+}
+
+#[test]
+fn explicit_type_arguments_before_macro_payloads() {
+    for path in [
+        "m::<T>",
+        "m::<Pair<A,B>>",
+        "crate::m:: /* gap */ <u8>",
+        "<A as B>::m::<[u8; 3]>",
+        "m::<fn(i32) -> i32>",
+        "m::<{ if x < y { 0 } else { 1 } }>",
+        "m::<<A as Trait>::Item>",
+        "m::<Wrap<t!()>>",
+        "m::<Pair<fn(), [u8; 3]>>",
+    ] {
+        for (left, right) in [("(", ")"), ("[", "]"), ("{", "}")] {
+            let group = format!(
+                "{left}fn phantom() ensures {{ specs.no }} {{}} prove! {{ specs.no }}{right}"
+            );
+            let text = format!(
+                "fn f() {{ let v = {path} /*a*/ ! /*b*/ {group}; prove! {{ specs.yes }}; }} fn next() {{}}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 2, "{text}");
+            assert_eq!(part(&text, file.items()[1].name), "next");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            let proof = &file.regions()[0];
+            assert_eq!(part(&text, proof.interior), " specs.yes ");
+            assert_eq!(proof.owner, file.items()[0].name);
+            let tokens = &file.tokens()[file.macro_groups().last().unwrap().clone()];
+            assert_eq!(
+                &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+                group
+            );
+        }
+    }
+}
+
+#[test]
+fn generic_macro_type_does_not_consume_the_following_contract() {
+    for ty in [
+        "m<T>!{Ty}",
+        "m::<T>!()",
+        "Wrap<t::m<X>![Ty]>",
+        "m<Vec<Vec<T>>>!{Ty}",
+    ] {
+        let text = format!("fn f() -> {ty} ensures {{ specs.yes }} {{ prove! {{ ok }}; value }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.items().len(), 1);
+        assert!(file.items()[0].body.is_some());
+        assert_eq!(file.regions().len(), 2);
+        assert_eq!(file.regions()[0].kind, RegionKind::Ensures);
+        assert_eq!(file.regions()[1].kind, RegionKind::Proof);
+    }
+}
+
+#[test]
+fn negation_after_comparison_is_not_a_macro() {
+    for lhs in [
+        "i >",
+        "i >>",
+        "i >=",
+        "g::<T>() >",
+        "g::<T> >",
+        "a < i && b >",
+        "g::<T> >>",
+        "i >>= ",
+        "i > /* gap */",
+    ] {
+        for expr in [
+            "(prove! { ok })",
+            "[prove! { ok }]",
+            "{ prove! { ok }; false }",
+        ] {
+            let text = format!("fn f() {{ {lhs} !{expr}; }}");
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+        }
+    }
+}
+
+#[test]
+fn local_type_macros_keep_their_payloads_opaque() {
+    for usage in [
+        "let x: @ = y;",
+        "let x: &mut @ = y;",
+        "let _: core::m::@ = v;",
+        "let v: Wrapper<@> = v;",
+        "let a: [@; 2] = v;",
+        "let a: (@, u8) = val;",
+        "let a: (u8, @) = val;",
+        "let a: (Vec<u8>, @) = val;",
+        "type Local = @;",
+        "let x = value as @;",
+    ] {
+        let local = usage.replace('@', "m<Pair<X,Y>>!{prove! { hidden }}");
+        let text = format!("fn f() {{ {local} prove! {{ actual }} }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), " actual ");
+    }
+}
+
+#[test]
+fn comparison_inside_values_leaves_the_proof_visible() {
+    for usage in [
+        "let x: bool = a < b && c > @;",
+        "let _ = S { field: a < b && c > @ };",
+        "let r = g(a as T, b < c && d > @);",
+        "let x = (z as u32) + 1 < y && g > @;",
+        "let x = z as T && b < c && d > @;",
+        "let x = z as T * b < c && d > @;",
+        "let a = b::<T> < c && d > @;",
+        "if a < b && c > @ {}",
+    ] {
+        let text = format!(
+            "fn f() {{ {} }}",
+            usage.replace('@', "!{ prove! { actual }; x }")
+        );
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn one_macro_or_an_array_cannot_end_the_surrounding_type() {
+    for usage in [
+        "let x: (g!{A}, @) = val;",
+        "let x: ([T;2], @) = val;",
+        "let S { x }: @ = val;",
+        "type Local = (A!(), @);",
+        "let x = val as (u8, @);",
+        "let x = val as a::B<T>::@;",
+        "let x = val as <T as Tr>::@;",
+        "let x = val as (*mut @, &@);",
+        "let x = val as qty<{if ok { 0 } else { 1 }}>!{@};",
+        "let x = val as qty::<Box<dyn X + Send>>!{@};",
+        "let x = val as qty<dyn Trait + Sync>!{@};",
+    ] {
+        let local = usage.replace('@', "m<T>!{prove! { hidden }}");
+        let text = format!("fn f() {{ {local} prove! {{ actual }} }} fn next() {{}}");
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), " actual ");
+        assert_eq!(file.items().len(), 2);
+    }
+}
+
+#[test]
+fn ambiguous_angles_after_cast_do_not_hide_the_operand() {
+    for expr in [
+        "|| value as F < test(@)",
+        "value as F < test(@)",
+        "value as F < b && d > ![@]",
+        "value as F << b >> ![@]",
+        "(value as F) < b && d > ![@]",
+        "value as F < [@][0]",
+        "value as F < { @; x }",
+        "value as F < g(@) && d > ![true]",
+    ] {
+        let text = format!(
+            "fn f() {{ let x = {}; }} fn tail() {{}}",
+            expr.replace('@', "prove! { live }")
+        );
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+    }
+}
+
+#[test]
+fn operators_in_type_arguments_are_local_to_their_argument() {
+    for path in ["<T as Tr>::m::", "value as m", "value as m::", "m::"] {
+        for args in [
+            "-1",
+            "A, /* const */ - 2",
+            "Outer<<T as Tr>::Inner<-1>>",
+            "F<T> + Copy",
+            "[u8; N - 1]",
+            "[u8; N >> 1]",
+            "fn([T; n / 2]) -> U",
+            "([u8; if x > y {1} else {2}], [T; {n * 2}])",
+            "[[u8; a.len()]; A << 2]",
+        ] {
+            let text = format!(
+                "fn f() {{ let v = {path}<{args}>!(prove!{{hidden}} fn phantom() {{}}); prove!{{shown}}; }} fn tail() {{}}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.items().len(), 2, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            let proof = &file.regions()[0];
+            assert_eq!(part(&text, proof.interior), "shown", "{text}");
+            assert_eq!(proof.owner, file.items()[0].name);
+        }
+    }
+}
+
+#[test]
+fn nested_comparison_operands_are_still_expressions() {
+    for operand in [
+        "[a < b && c > ![@]][0]",
+        "[x; if ok { @; 1 } else { 2 }][0]",
+        "test(x, [@])",
+        "-f(@)",
+    ] {
+        let text = format!(
+            "fn f() {{ let v = x as F < {}; }}",
+            operand.replace('@', "prove! { real }")
+        );
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn function_inputs_and_pointers_can_be_part_of_a_macro_type() {
+    for ty in [
+        "m<fn(p: &A) -> B>",
+        "m::<fn(p: *const T) -> U>",
+        "m<*mut *const T>",
+        "m<&'a mut *const T>",
+        "m<<A as B<X>>::C<Y>>",
+        "m<T>(A, B)",
+        "m<T>(fn(x: &A) -> B, [U; 3])",
+    ] {
+        for form in [
+            "fn f() -> @ ensures {real} { x }",
+            "fn f() { let x: @ = y; prove!{real} }",
+            "fn f() { let x = val as @; prove!{real} }",
+        ] {
+            let text = form.replace('@', &format!("{ty}!(prove!{{fake}} fn fake() {{}})"));
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+        }
+    }
+}
+
+#[test]
+fn nested_macro_groups_stay_visible_to_the_body_reader() {
+    for usage in [
+        "let x: W<(@,u8)> = y;",
+        "let x: W<[u8; @]> = y;",
+        "let x: W<{3 + @}> = y;",
+        "let S { field: @ }: S = v;",
+        "let y = f::<fn(@) -> T>(z);",
+        "let y = f::<[@; 3]>(z);",
+        "let y = f::<{ @ }>(z);",
+        "let y = x as F<(@,u8)>;",
+    ] {
+        let group = "(hidden(,x) fn phantom() {} prove!{fake})";
+        let text = format!(
+            "fn f() {{ {} prove!{{real}}; }}",
+            usage.replace('@', &format!("m::<T>!{group}"))
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        let tokens = &file.tokens()[file.macro_groups()[0].clone()];
+        assert_eq!(
+            &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+            group
+        );
+    }
+}
+
+#[test]
+fn closure_type_groups_keep_macro_arguments_opaque() {
+    for usage in [
+        "|x: (@, T)| {x}",
+        "|x: [@; 2]| {x}",
+        "|| -> (@, T) { v }",
+        "|| -> [@; 2] { v }",
+        "|| -> W<{ @ }> { v }",
+        "|x: fn([(@,); 2]) -> T| {x}",
+        "|| -> W<([@; 2], T)> {v}",
+        "|x: [T; @]| {x}",
+        "|S { x: @ }: S| { v }",
+    ] {
+        for name in ["m", "m::<T>", "modu::m::<T>"] {
+            let group = "(hidden(,x) fn phantom() {} prove!{fake})";
+            let expression = usage.replace('@', &format!("{name}!{group}"));
+            let text = format!("fn f() {{ let y = {expression}; seen(,y); prove!{{real}}; }}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            let tokens = &file.tokens()[file.macro_groups()[0].clone()];
+            assert_eq!(
+                &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+                group,
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_closure_types_preserve_proofs_and_contracts() {
+    for head in [
+        "|x: (prove!{Ty}, [T; prove!{length}])|",
+        "|| -> ([T; prove!{length}], prove!(Ty))",
+        "move |x: W<{ prove!{length}; N }>| -> fn(prove![Ty])",
+    ] {
+        let text =
+            format!("fn f() {{ let y = {head} ensures {{ specs.yes }} {{ prove!{{body}} }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        let regions = file
+            .regions()
+            .iter()
+            .map(|r| (r.kind, part(&text, r.interior), part(&text, r.owner)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            regions,
+            [
+                (RegionKind::Proof, "length", "f"),
+                (RegionKind::Ensures, " specs.yes ", "f"),
+                (RegionKind::Proof, "body", "f"),
+            ],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn function_path_macros_keep_their_payloads_in_closure_types() {
+    for path in [
+        "m()",
+        "m(T)",
+        "m(Vec<T>)",
+        "A::<T>::m(U)",
+        "M::m<l>(U)",
+        "m(fn(T) -> U, [T; 2])",
+        "m() -> (T, U)",
+        "m() -> [U; 2]",
+        "m() -> !",
+        "m() -> &'a mut !",
+        "m() -> *const !",
+        "m() -> fn(T)",
+        "m(A) -> dyn T + 'static",
+        "m<l>(A) -> impl T + 'a",
+        "m() -> &'a dyn Send + 'a",
+        "m() -> fn(X) -> dyn T + 'a +",
+        "m() -> impl T + use<'a> +",
+        "m() -> dyn for<'a> Tr<'a> +",
+        "m() -> dyn T +",
+    ] {
+        for head in ["|x: (@, T)|", "|| -> [@; 2]", "move |x: W<@>| -> T"] {
+            let group = "(hidden(,x) fn phantom() {} prove!{fake})";
+            let head = head.replace('@', &format!("{path} !{group}"));
+            let text =
+                format!("fn f() {{ let y = {head} ensures {{goal}} {{ prove!{{body}} }}; }}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            let tokens = &file.tokens()[file.macro_groups()[0].clone()];
+            assert_eq!(
+                &text[tokens[0].span.start() as usize..tokens.last().unwrap().span.end() as usize],
+                group,
+                "{text}"
+            );
+            let regions: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            assert_eq!(
+                regions,
+                [(RegionKind::Ensures, "goal"), (RegionKind::Proof, "body")],
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn closure_type_groups_do_not_hide_value_operands() {
+    for expression in [
+        "|| ![prove!{live}]",
+        "|x: (T, U)| !(prove!{live})",
+        "|| foo() > !(prove!{live})",
+        "|| x as F < foo() && !![prove!{live}][0]",
+        "|| x as F < &!![prove!{live}][0]",
+        "|| x as F < a + !(prove!{live})",
+        "|| x as Fn(A) + ![prove!{live}][0]",
+        "|| x as Wrapper<F(A) -> dyn T + 'a> + ![prove!{live}][0]",
+        "|x: F(A) -> dyn T + 'a| b + ![prove!{live}][0]",
+        "|| 'outer: loop { break 'outer ![prove!{live}]; }",
+        "|| -> F(A) -> &'a ! { prove!{live} }",
+        "|x: [T; f() > ![prove!{live}][0]]| x",
+        "|| -> W<{ f() > ![prove!{live}][0] }> { v }",
+    ] {
+        let text = format!("fn f() {{ let y = {expression}; }}");
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn function_segment_bounds_end_at_their_macro() {
+    for ty in [
+        "F(A) -> dyn Trait + 'static",
+        "F(A) -> dyn Send +",
+        "F(A) -> impl Trait<U, V> + 'a",
+        "F(A) -> dyn Trait<F(B) -> dyn X + 'a> + 'b",
+    ] {
+        let text = format!(
+            "fn f() {{ let y = || x as {ty} !{{prove!{{fake}}}} + ![prove!{{live}}][0]; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn nested_macro_results_do_not_end_enclosing_bounds() {
+    for bound in [
+        "Fn(X) -> M!(a) + 'a",
+        "Fn(X) -> M!(a) +",
+        "Fn(X) -> &'a M<T>!(a) + 'static",
+        "Fn(X) -> prove!{Ty} + 'a",
+        "Fn(X) -> F(Y) -> M!(a)!(b) + 'a",
+        "Trait<M!(a)> + 'a",
+        "Trait<F(T) -> dyn A + 'a!(a)> + 'b",
+    ] {
+        for usage in [
+            "|x: (@, T)| {x}",
+            "|| -> @ { v }",
+            "v as @ + ![prove!{live}][0]",
+        ] {
+            let ty = format!("F(A) -> dyn {bound} !(fn phantom() {{}} prove!{{fake}})");
+            let text = format!(
+                "fn f() {{ let y = {}; prove!{{tail}}; }}",
+                usage.replace('@', &ty)
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(
+                file.macro_groups().len(),
+                bound.matches('!').count() + 1,
+                "{text}"
+            );
+            let regions: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| part(&text, r.interior))
+                .collect();
+            let want = if usage.contains("live") {
+                vec!["live", "tail"]
+            } else {
+                vec!["tail"]
+            };
+            assert_eq!(regions, want, "{text}");
+        }
+    }
+}
+
+#[test]
+fn nested_result_bound_lists_close_one_macro_path_at_a_time() {
+    for bound in [
+        "Fn(B) -> G(C) -> dyn T + 'a !(hidden(,p))",
+        "Fn(B) -> G<l>(C) -> impl T + !(hidden(,p))",
+        "Fn(B) -> G(C) -> dyn Fn(D) -> H(E) -> impl T + 'a !(p) + 'b !(q)",
+        "Fn(B) -> G(C) -> dyn Fn(D) -> M!(p) + 'a !(q)",
+        "Fn(B) -> G(C) -> dyn Fn(D) -> dyn T + 'a !(q)",
+        "Trait<H(A) -> dyn T + 'a !(p)>",
+    ] {
+        for usage in [
+            "|x: (@, T)| {x}",
+            "|| -> W<@> { v }",
+            "v as @ + ![prove!{live}][0]",
+        ] {
+            let ty =
+                format!("F(A) -> dyn {bound} + 'z !(hidden(,x) fn phantom() {{}} prove!{{fake}})");
+            let text = format!(
+                "fn f() {{ let y = {}; prove!{{tail}}; }}",
+                usage.replace('@', &ty)
+            );
+            let file = clean(&text);
+            assert_eq!(
+                file.macro_groups().len(),
+                bound.matches('!').count() + 1,
+                "{text}"
+            );
+            assert_eq!(file.items().len(), 1, "{text}");
+            let proofs: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| part(&text, r.interior))
+                .collect();
+            let want = if usage.contains("live") {
+                vec!["live", "tail"]
+            } else {
+                vec!["tail"]
+            };
+            assert_eq!(proofs, want, "{text}");
+        }
+    }
+}
+
+#[test]
+fn casts_keep_type_macros_named_prove_opaque() {
+    let payload = "(hidden(,p) fn phantom() {} prove!{fake})";
+    for ty in [
+        "@",
+        "W::<@>",
+        "W<@>",
+        "W < (@, U) >",
+        "W<fn(@) -> U>",
+        "(U, @)",
+        "fn(@)",
+        "fn() -> @",
+        "*const @",
+        "&'a mut @",
+        "[ @; 2 ]",
+        "<@ as Tr>::Assoc",
+        "W<Outer<@>>",
+        "W<[@; N >> 1]>",
+        "F(@) -> T",
+    ] {
+        let target = ty.replace('@', &format!("prove!{payload}"));
+        let text = format!(
+            "fn f() {{ let y = |x: [T; v as {target}]| ensures {{goal}} {{ prove!{{body}} }}; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        let group = &file.tokens()[file.macro_groups()[0].clone()];
+        assert_eq!(
+            &text[group[0].span.start() as usize..group.last().unwrap().span.end() as usize],
+            payload
+        );
+        let proofs: Vec<_> = file
+            .regions()
+            .iter()
+            .map(|r| part(&text, r.interior))
+            .collect();
+        assert_eq!(proofs, ["goal", "body"], "{text}");
+    }
+}
+
+#[test]
+fn proofs_after_a_cast_are_expressions_outside_its_type() {
+    for expr in [
+        "v as F << test(prove!{live}) >> 2",
+        "v as F < test(prove!{live}) | y > 2",
+        "v as F < test(prove!{live}) + y > 2",
+        "v as F<U> | prove!{live}",
+        "|| -> X<{ v as T < prove!{live} }> { x }",
+        "|| -> [T; v as T < prove!{live}] { x }",
+        "v as F < prove!{live}",
+        "v as F < (prove!{live}, U)",
+        "v as F < test(prove!{live}) && d > ![true]",
+        "v as W<([T; prove!{live}], U)>",
+        "v as W::<{ prove!{live} }>",
+        "v as W<T> + prove!{live}",
+        "v as T | prove!{live}",
+        "v as T ^ prove!{live}",
+        "v as T <= prove!{live}",
+        "v as T % prove!{live}",
+        "v as T << prove!{live}",
+        "v as T >> prove!{live}",
+        "v as T && f(prove!{live})",
+        "v as T + (prove!{live})",
+        "v as F(A) -> dyn Fn(B) -> dyn T + 'a !(safe) + ![prove!{live}][0]",
+    ] {
+        let text = format!("fn f() {{ let x = {expr}; }}");
+        let file = clean(&text);
+        let regions: Vec<_> = file
+            .regions()
+            .iter()
+            .map(|r| part(&text, r.interior))
+            .collect();
+        assert_eq!(regions, ["live"], "{text}");
+        assert_eq!(
+            file.macro_groups().len(),
+            usize::from(expr.contains("(safe)")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn cast_operands_after_lifetime_bounds_and_pin_remain_visible() {
+    for ty in [
+        "F(A) -> dyn T + 'a",
+        "F(A) -> impl 'a",
+        "pin",
+        "crate::pin",
+        "&'a pin",
+    ] {
+        for operator in ["&", "&&", "*", "|", "||", "<"] {
+            let text = format!(
+                "fn f() {{ let y = |x: [T; v as {ty} {operator} prove!{{shown}}]| {{x}}; }}"
+            );
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+    for borrow in [
+        "&'a &",
+        "&'a &&",
+        "&'a *const",
+        "&'a pin mut",
+        "&'a pin const",
+    ] {
+        let text = format!("fn f() {{ let x = v as {borrow} prove!{{hidden}}; }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn pin_can_name_the_result_path_or_modify_a_borrow() {
+    for path in [
+        "pin",
+        "pin<l>(C) -> dyn T + 'a",
+        "pin(C) -> impl U +",
+        "*const pin",
+        "&'a pin",
+        "&'a pin mut M",
+        "&pin const pin",
+        "crate::pin",
+    ] {
+        let text = format!(
+            "fn f() {{ let x = v as F(A) -> dyn Fn(B) -> {path}!(p) + 'b !(fn phantom() {{}} prove!{{hidden}}) + ![prove!{{live}}]; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 2, "{text}");
+        assert_eq!(file.items().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn a_value_path_qualifier_contains_a_type() {
+    for ty in [
+        "prove",
+        "m<T>",
+        "m(T)",
+        "q::m<Pair<A,B>>",
+        "F(A) -> dyn T + 'a",
+    ] {
+        let group = "(hidden(,p) fn phantom() {} prove!{fake})";
+        for usage in [
+            "<@ as Tr>::n::<A>!(q)",
+            "<W<@> as Tr>::n!(q)",
+            "<(@,U)>::n!(q)",
+            "f(<&'a @ as Tr>::n!(q))",
+            "|| <@ as Tr>::n!(q)",
+            "|x: [T; <@ as Tr>::n!(q)]| x",
+            "|| -> W<{ <@>::n!(q) }> {v}",
+            "return <@ as Tr>::n!(q)",
+            "<<@ as Tr>::A as U>::n!(q)",
+        ] {
+            let expr = usage.replace('@', &format!("{ty}!{group}"));
+            let text = format!("fn f() {{ let y = {expr}; prove!{{real}}; }}");
+            let file = clean(&text);
+            let ranges: Vec<_> = file
+                .macro_groups()
+                .iter()
+                .map(|g| {
+                    let tokens = &file.tokens()[g.clone()];
+                    &text[tokens[0].span.start() as usize
+                        ..tokens.last().unwrap().span.end() as usize]
+                })
+                .collect();
+            assert_eq!(ranges, [group, "(q)"], "{text}");
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "real", "{text}");
+        }
+    }
+}
+
+#[test]
+fn casts_to_bound_lists_keep_the_types_in_later_bounds() {
+    for bound in [
+        "Fn(A) -> @",
+        "for<'c> Fn(&'c A) -> @",
+        "(Fn() -> @)",
+        "Trait<@>",
+        "Trait<Item = @>",
+    ] {
+        for target in ["dyn T + #", "impl T + #", "&'a dyn T + #", "(dyn T + #)"] {
+            let ty = target.replace(
+                '#',
+                &bound.replace('@', "prove!(fn phantom() {} prove!{hidden})"),
+            );
+            let text = format!("fn f() {{ let y = || -> [T; v as {ty}] {{ prove!{{shown}} }}; }}");
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+    for op in ["prove!{live}", "![prove!{live}]", "(prove!{live})"] {
+        let text = format!("fn f() {{ let v = x as dyn T + {op}; }}");
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn the_never_type_ends_a_cast_operand() {
+    for ty in [
+        "!",
+        "&'a pin mut !",
+        "fn(A) -> !",
+        "F(A) -> !",
+        "dyn T + Fn(A) -> !",
+    ] {
+        for op in ["<", "<<", "|"] {
+            let text =
+                format!("fn f() {{ let y = |x: [T; v as {ty} {op} prove!{{shown}}]| {{x}}; }}");
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+
+    // Prefix negation still takes an operand, including a qualified path.
+    for expr in [
+        "!<prove!(hidden) as Tr>::ok",
+        "v as ! | !<m<T>!(hidden) as Tr>::ok",
+        "v as ! < <m<T>!(hidden) as Tr>::n",
+    ] {
+        let text = format!("fn f() {{ let v = {expr}; prove!{{shown}}; }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+    }
+}
+
+#[test]
+fn comparisons_after_a_complete_cast_type_do_not_take_later_angles() {
+    for ty in [
+        "dyn",
+        "impl",
+        "F(A) -> dyn",
+        "dyn F(A) -> impl",
+        "&pin mut dyn",
+        "!",
+        "_",
+        "(T)",
+        "[T]",
+        "fn(A)",
+        "W<T>",
+        "M!(safe)",
+        "F(A) -> dyn T + 'a",
+    ] {
+        for expr in [
+            "v as @ < prove!{shown} >> 1",
+            "consume(v as @ < prove!{shown}, b > ![true])",
+        ] {
+            let text = format!(
+                "fn f() {{ let y = || -> [T; {}] {{x}}; }}",
+                expr.replace('@', ty)
+            );
+            let file = clean(&text);
+            assert_eq!(
+                file.macro_groups().len(),
+                usize::from(ty == "M!(safe)"),
+                "{text}"
+            );
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+
+    // A name can still take arguments, and a type can start with a qualifier.
+    for ty in [
+        "M<prove!{hidden}>",
+        "M::<prove!{hidden}>",
+        "dyn M<prove!{hidden}>",
+        "impl M<prove!{hidden}>",
+        "F(A) -> dyn M<prove!{hidden}>",
+        "<prove!{hidden} as Tr>::Name",
+        "&'a <prove!{hidden} as Tr>::Name",
+        "F() -> <prove!{hidden}>::Name",
+    ] {
+        let text = format!("fn f() {{ let y = v as {ty}; }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn a_trailing_bound_separator_ends_the_type_before_an_operator() {
+    for ty in [
+        "dyn T +",
+        "impl Trait +",
+        "fn() -> dyn T +",
+        "F(A) -> dyn T + 'a +",
+        "F(A) -> dyn Fn(B) -> ! +",
+    ] {
+        for op in ["|", "<", "<<", "+"] {
+            let text = format!("fn f() {{ let y = v as {ty} {op} prove!{{shown}}; }}");
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_block_statement_can_precede_a_qualified_path_or_closure() {
+    for statement in [
+        "if ok {}",
+        "if ok {} else {}",
+        "{}",
+        "while ok {}",
+        "match x {}",
+        "unsafe {}",
+        "const {}",
+        "loop {break;}",
+    ] {
+        for body in ["<@ as Tr>::n", "|p: @| p", "|| -> @ { x }"] {
+            let expr = body.replace('@', "m<T>!(fn phantom() {} prove!{hidden})");
+            let text = format!(
+                "fn f() {{ let y = |x: [T; {{ {statement} {expr} }}]| {{ prove!{{shown}} }}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+    for lhs in [
+        "consume({x} < @)",
+        "let x = if ok { x } else { y } | @",
+        "return unsafe { x } < @",
+        "take(S { x } | @)",
+    ] {
+        let text = format!("fn f() {{ {}; }}", lhs.replace('@', "prove!{shown}"));
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+    }
+}
+
+#[test]
+fn repeated_pin_modifiers_leave_the_result_macro_intact() {
+    for access in ["pin mut", "pin const"] {
+        let borrows = format!("&'a {access} ").repeat(4096);
+        let text =
+            format!("fn f() {{ let y = || -> F(A) -> {borrows}! !(p) {{ prove!{{shown}} }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1);
+        assert_eq!(file.regions().len(), 1);
+        assert_eq!(part(&text, file.regions()[0].interior), "shown");
+    }
+}
+
+#[test]
+fn blocks_used_in_conditions_leave_the_operators_infix() {
+    for stmt in [
+        "if {x} < @ {}",
+        "if ok && unsafe {x} | @ {}",
+        "match if ok {x} else {y} < @ { _ => () }",
+        "while const {x} << @ {}",
+        "for _ in loop {break 1;} | @ {}",
+        "const X: U = {x} < @;",
+        "return ::m!{safe} < @;",
+    ] {
+        let text = format!("fn f() {{ {}; }}", stmt.replace('@', "prove!{shown}"));
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        assert_eq!(
+            file.macro_groups().len(),
+            usize::from(stmt.contains("{safe}")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn prove_in_a_pattern_is_a_macro_but_the_guard_and_result_are_expressions() {
+    for pattern in [
+        "@",
+        "Some(@)",
+        "S { x: @ }",
+        "(S { x: @ }, y)",
+        "[S { x: @ }]",
+        "S { x: S { y: @ } }",
+    ] {
+        let pattern = pattern.replace('@', "prove!(fn phantom() {} prove!{fake})");
+        for expr in [
+            "{ let # = prove!{live}; 0 }",
+            "{ if let # = x { prove!{live}; } 0 }",
+            "{ for # in xs { prove!{live}; } 0 }",
+            "match x { # if prove!{live} => 0, _ => 1 }",
+            "match x { _ => {}, # => prove!{live} }",
+            "match prove!{live} { # => 1, _ => 0 }",
+            "take(|#: T| { prove!{live}; 1 })",
+        ] {
+            let text = format!(
+                "fn f() {{ let y = || -> W<{{ {} }}> {{ v }}; }}",
+                expr.replace('#', &pattern)
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+        }
+    }
+}
+
+#[test]
+fn proofs_remain_visible_in_expressions_nested_in_patterns_and_match_arms() {
+    for expr in [
+        "match x { P::<{prove!{live}}> => 1, _ => 0 }",
+        "match x { P::<[T; prove!{live}]> => 1, _ => 0 }",
+        "match x { x if ok => f(1, prove!{live}), _ => 0 }",
+        "match x { _ => if b {1} else if prove!{live} {2} else {3} }",
+        "match x { _ => |a,b| prove!{live} }",
+        "match x { _ => S { x: prove!{live} } }",
+        "match if ok {prove!{live}; v} else {w} { _ => 0 }",
+        "{let s = S { x: prove!{live} }; 0}",
+    ] {
+        let text = format!("fn f() {{ let y = |x: [T; {expr}]| {{ x }}; }}");
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn a_braced_macro_in_a_match_arm_can_be_the_left_operand() {
+    for op in ["<", "<<", "|"] {
+        let text =
+            format!("fn f() {{ match x {{ a => q::m!{{p}} {op} prove!{{shown}}, _ => 0 }} }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+    }
+
+    // At statement level the same call may end without a semicolon.
+    let text = "fn f() { q::m!{p} <prove!(hidden) as Tr>::n; }";
+    let file = clean(text);
+    assert_eq!(file.macro_groups().len(), 2);
+    assert!(file.regions().is_empty());
+}
+
+#[test]
+fn a_closure_body_precedes_the_match_arms() {
+    for subject in [
+        "|| -> () { prove!{inside}; }",
+        "move |x| -> M<T>!(ty) { prove!{inside}; x }",
+        "async move || -> [T; 2] { prove!{inside}; xs }",
+        "|| ensures {goal} { prove!{inside}; v }",
+        "(|| -> T { prove!{inside}; v })",
+        "|| { prove!{inside}; v }",
+    ] {
+        let text = format!(
+            "fn f() {{ match {subject} {{ prove!(fn fake() {{}}) => prove!{{arm}}, c => c() }} }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1, "{text}");
+        let mut proofs = Vec::new();
+        for r in file.regions() {
+            assert_eq!(part(&text, r.owner), "f");
+            if r.kind == RegionKind::Proof {
+                proofs.push(part(&text, r.interior));
+            }
+        }
+        assert_eq!(proofs, ["inside", "arm"], "{text}");
+        assert_eq!(
+            file.regions().len(),
+            2 + usize::from(subject.contains("ensures"))
+        );
+        let last = file.macro_groups().last().unwrap().clone();
+        assert_eq!(
+            file.tokens()[last]
+                .iter()
+                .map(|t| part(&text, t.span))
+                .collect::<String>(),
+            "(fn fake() {})"
+        );
+    }
+}
+
+#[test]
+fn a_typed_closure_can_be_the_left_operand_of_a_condition() {
+    for context in [
+        "if @ {}",
+        "while @ {}",
+        "for _ in @ {}",
+        "match @ { _ => () }",
+    ] {
+        for op in ["<", "<<", "|"] {
+            let value = format!("|| -> M<T>!(ty) {{ v }} {op} prove!{{right}}");
+            let text = format!("fn f() {{ {} }}", context.replace('@', &value));
+            let file = clean(&text);
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "right");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_level_predicate_does_not_consume_the_function_body() {
+    for bound in [
+        "{ m + 1 }",
+        "(m + 1)",
+        "m + 1",
+        "{ m } + { 1 }",
+        "{ { m } + 1 }",
+        "if flag { m } else { n }",
+        "match level { _ => m }",
+    ] {
+        let text = format!(
+            "fn f<level l, level m, level n>() where n >= 1, l >= {bound}, logic l
+                requires {{pre}} ensures {{post}} {{ prove!{{shown}}; }}
+             fn tail() ensures {{later}} {{}}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert_eq!(
+            part(&text, file.items()[0].body.unwrap()),
+            "{ prove!{shown}; }",
+            "{text}"
+        );
+        assert_eq!(
+            file.regions()
+                .iter()
+                .map(|r| (part(&text, r.owner), part(&text, r.interior)))
+                .collect::<Vec<_>>(),
+            [
+                ("f", "pre"),
+                ("f", "post"),
+                ("f", "shown"),
+                ("tail", "later")
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_level_predicate_preserves_the_declaration_around_it() {
+    for (prefix, body, kind) in [
+        ("struct S<level l>", "{ x: u8 }", ItemKind::Struct),
+        ("impl<level l> S<l>", "{ fn value() {} }", ItemKind::Impl),
+        ("enum E<level l>", "{ V }", ItemKind::Enum),
+        ("trait T<level l>", "{ fn f(); }", ItemKind::Trait),
+        ("fn f<level l>()", "{ work() }", ItemKind::Function),
+    ] {
+        let text = format!("{prefix} where l /* lower */ >= {{ 1 }} {body}");
+        let file = clean(&text);
+        let item = &file.items()[0];
+        assert_eq!(item.kind, kind);
+        assert_eq!(part(&text, item.body.unwrap()), body, "{text}");
+    }
+
+    let text = "trait T { fn f<level l>() where l >= { 1 }, logic l; fn next(); }";
+    let file = clean(text);
+    assert_eq!(file.items().len(), 3);
+    assert!(file.items()[1..].iter().all(|i| i.body.is_none()));
+}
+
+#[test]
+fn the_end_of_a_level_expression_is_not_a_clause() {
+    for bound in [
+        "spec",
+        "always",
+        "x.spec",
+        "x::always",
+        "<T as Trait>::spec",
+        "break",
+        "break 'outer",
+        "return S { field: 1 }",
+        "return { 0 } logic l",
+        "break name::S { field: 1 }",
+        "0..",
+        "x as W<T>",
+        "x as !",
+        "move |a, b| -> W<A, B> { a }",
+        "if let S { n } = x { n } else { 0 }",
+        "for S { x } in xs {}",
+        "match || -> () { x } { _ => n }",
+        "match (x < y) { _ => n }",
+    ] {
+        let text = format!("fn f<level l>() where l >= {bound} {{ prove!{{live}}; }}");
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 1);
+        assert_eq!(
+            part(&text, file.items()[0].body.unwrap()),
+            "{ prove!{live}; }",
+            "{text}"
+        );
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+
+    for bound in ["y?", "x as dyn X +", "max(l, 1)", "spec", "|| spec"] {
+        let text = format!("fn f<level l>() where l >= {bound} requires {{pre}} {{}}");
+        let file = clean(&text);
+        assert_eq!(part(&text, file.items()[0].body.unwrap()), "{}", "{text}");
+        assert_eq!(file.regions().len(), 1);
+        assert_eq!(file.regions()[0].kind, RegionKind::Requires);
+    }
+}
+
+#[test]
+fn a_closure_in_a_level_bound_retains_its_contract_and_ownership() {
+    for bound in [
+        "|| -> T ensures {post} { prove!{inside}; x }",
+        "match || requires {post} { prove!{inside}; m } { _ => n }",
+        "max(1, |a, b| -> T requires {post} { prove!{inside}; a })",
+        "{ let v = || ensures {post} { prove!{inside}; 1 }; v() }",
+    ] {
+        let text = format!(
+            "fn outer() {{ fn f<level l>() where l >= {bound} requires {{pre}} {{ prove!{{shown}}; }} prove!{{later}}; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.items().len(), 2, "{text}");
+        assert_eq!(
+            part(&text, file.items()[1].body.unwrap()),
+            "{ prove!{shown}; }",
+            "{text}"
+        );
+        let actual: Vec<_> = file
+            .regions()
+            .iter()
+            .map(|r| (part(&text, r.owner), part(&text, r.interior)))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("f", "post"),
+                ("f", "inside"),
+                ("f", "pre"),
+                ("f", "shown"),
+                ("outer", "later")
+            ],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_cast_macro_group_in_a_level_bound_precedes_the_real_body() {
+    for ty in ["M", "W<T>", "prove", "F(A) -> B", "F(A) -> [T; 2]"] {
+        for group in ["{hidden}", "(hidden)", "[hidden]"] {
+            let text = format!(
+                "fn f<level l>() where l >= x as {ty}!{group} ensures {{post}} {{ prove!{{live}}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            let opaque = &file.tokens()[file.macro_groups()[0].clone()];
+            assert_eq!(
+                opaque
+                    .iter()
+                    .map(|t| part(&text, t.span))
+                    .collect::<String>(),
+                group,
+                "{text}"
+            );
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.regions().iter().map(|r| r.kind).collect::<Vec<_>>(),
+                [RegionKind::Ensures, RegionKind::Proof],
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_jump_value_can_contain_a_record_inside_a_condition() {
+    for value in [
+        "return X::<T> { y: 1 }",
+        "break 'outer <T as Tr>::X { y: 1 }",
+        "return ::X { y: 1 }",
+        "return 1 + X { y: 1 }",
+        "return 0.. spec { y: 1 }",
+        "break &X { y: 1 }",
+        "return X::<T>::Y { y: 1 }",
+        "return x as T",
+        "return (x)",
+        "return true",
+        "return x.y",
+        "return if ok { 0 } else { 1 }",
+    ] {
+        let matched = format!("match {value} {{ _ => n }}");
+        for bound in [value, &matched] {
+            let text = format!(
+                "fn f<level l>() where l >= {bound} requires {{pre}} {{ prove!{{live}}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.regions().iter().map(|r| r.kind).collect::<Vec<_>>(),
+                [RegionKind::Requires, RegionKind::Proof],
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_condition_can_omit_an_operand_or_end_in_a_contextual_name() {
+    for value in [
+        "0..",
+        "0..=",
+        "..",
+        "..=",
+        "break",
+        "break 'outer",
+        "finally",
+        "x.finally",
+        "x::finally",
+        "x as finally",
+        "do {1} finally {2}",
+    ] {
+        for bound in [
+            value.to_string(),
+            format!("match {value} {{ prove!(hidden) => n }}"),
+            format!("if {value} {{1}} else {{2}}"),
+        ] {
+            let text = format!("fn f<level l>() where l >= {bound} {{ prove!{{live}}; }}");
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.macro_groups().len(),
+                usize::from(bound.starts_with("match")),
+                "{text}"
+            );
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+        }
+    }
+}
+
+#[test]
+fn contextual_names_and_binders_belong_to_the_cast_before_a_level_operand() {
+    for ty in [
+        "dyn logic",
+        "impl logic",
+        "dyn T + logic",
+        "dyn spec",
+        "dyn always",
+        "dyn canceled",
+        "dyn total_if",
+        "dyn panics_only_if",
+        "dyn T + for<'a> Tr<'a>",
+        "impl ?for<'a> spec<'a>",
+        "F(A) -> dyn logic<T>",
+    ] {
+        for operand in ["{ 1 }", "prove!{inside}", "|| -> T { prove!{inside}; x }"] {
+            let text = format!(
+                "fn f<level l>() where l >= x as {ty} /* tail */ && {operand} ensures {{post}} {{ prove!{{live}}; }}"
+            );
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            let mut expected = vec![(RegionKind::Ensures, "post"), (RegionKind::Proof, "live")];
+            if operand.contains("inside") {
+                expected.insert(0, (RegionKind::Proof, "inside"));
+            }
+            assert_eq!(actual, expected, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_predicate_or_type_can_end_with_a_clause_word() {
+    for bound in [
+        "m logic spec",
+        "{ m } /* next */ logic always",
+        "n, logic total_if",
+        "n as &'a spec",
+        "n as dyn ?always",
+        "n as dyn for<'a> spec",
+    ] {
+        let text = format!("fn f<level l>() where l >= {bound} {{ prove!{{live}}; }}");
+        let file = clean(&text);
+        assert_eq!(
+            part(&text, file.items()[0].body.unwrap()),
+            "{ prove!{live}; }",
+            "{text}"
+        );
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+    }
+}
+
+#[test]
+fn a_complete_level_bound_leaves_real_clauses_for_its_declaration() {
+    for clause in [
+        "requires {pre}",
+        "ensures {post}",
+        "spec {goal}",
+        "always label {p}",
+        "for \"id\" {x}",
+        "for 'z' {x}",
+    ] {
+        for ty in ["dyn X", "dyn X +", "dyn for<'a> Tr<'a>", "T"] {
+            let text =
+                format!("fn f<level l>() where l >= v as {ty} {clause} {{ prove!{{live}}; }}");
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(file.regions().len(), 2, "{text}");
+            assert_eq!(
+                part(&text, file.regions()[0].keyword),
+                clause.split_whitespace().next().unwrap()
+            );
+            assert_eq!(file.regions()[1].kind, RegionKind::Proof);
+        }
+    }
+}
+
+#[test]
+fn logic_predicates_cannot_supply_a_clause_keyword_or_label() {
+    for where_list in [
+        "l >= 1 logic spec",
+        "l >= {m}, logic always",
+        "l >= k, logic l logic total_if",
+        "l >= {k} logic l logic spec",
+        "l >= m, T: Trait logic spec",
+        "l >= m, T: Some<A, B> logic spec",
+        "l >= m, T: Foo(A) -> Y logic spec",
+    ] {
+        for clause in ["", "spec {goal}", "always {goal}", "spec always {goal}"] {
+            let text = format!("fn f<level l>() where {where_list} {clause} {{ prove!{{live}}; }}");
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.regions().len(),
+                if clause.is_empty() { 1 } else { 2 },
+                "{text}"
+            );
+            if !clause.is_empty() {
+                let r = &file.regions()[0];
+                assert_eq!(
+                    r.keyword.start() as usize,
+                    text.rfind(clause).unwrap(),
+                    "{text}"
+                );
+                assert_eq!(
+                    r.name.map(|name| part(&text, name)),
+                    clause.starts_with("spec always").then_some("always")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_bound_list_leaves_both_the_keyword_and_label() {
+    for bound in ["T:", "T: X +"] {
+        let text = format!(
+            "fn f<level l, T>() where l >= m, {bound} always spec {{goal}} {{ prove!{{shown}}; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 2, "{text}");
+        let clause = &file.regions()[0];
+        assert_eq!(clause.kind, RegionKind::Always);
+        assert_eq!(part(&text, clause.name.unwrap()), "spec");
+    }
+}
+
+#[test]
+fn a_typed_closure_can_end_its_bounds_before_a_named_clause() {
+    for ty in [
+        "dyn",
+        "impl",
+        "dyn T +",
+        "impl Trait +",
+        "F(X) -> dyn T +",
+        "dyn T + ?spec",
+        "dyn T + for<'a> spec<'a>",
+        "&'a spec",
+    ] {
+        let closure =
+            format!("|| -> {ty} /* result */ requires* spec {{pre}} {{ prove!{{inner}}; x }}");
+        for (prefix, suffix, body) in [
+            ("fn f() { match ", " { _ => n } }", None),
+            (
+                "fn f<level l>() where l >= ",
+                " ensures {post} { prove!{outer}; }",
+                Some("{ prove!{outer}; }"),
+            ),
+        ] {
+            let text = format!("{prefix}{closure}{suffix}");
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                body.unwrap_or(&text["fn f() ".len()..]),
+                "{text}"
+            );
+            assert!(file.macro_groups().is_empty(), "{text}");
+            let mut expected = vec![(RegionKind::Requires, "pre"), (RegionKind::Proof, "inner")];
+            if body.is_some() {
+                expected.extend([(RegionKind::Ensures, "post"), (RegionKind::Proof, "outer")]);
+            }
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| {
+                    assert_eq!(part(&text, r.owner), "f");
+                    (r.kind, part(&text, r.interior))
+                })
+                .collect();
+            assert_eq!(actual, expected, "{text}");
+            let first = &file.regions()[0];
+            assert_eq!(part(&text, first.keyword), "requires");
+            assert!(first.starred);
+            assert_eq!(first.name.map(|span| part(&text, span)), Some("spec"));
+        }
+    }
+}
+
+#[test]
+fn contextual_clauses_after_empty_result_bounds_keep_their_names() {
+    for ty in ["dyn", "impl", "dyn T +", "impl T +"] {
+        for prefix in [
+            "fn f() { match || -> ",
+            "fn f<level l, T>() where l >= { n }, T: F(X) -> ",
+        ] {
+            let suffix = if prefix.contains("match") {
+                " { _ => n } }"
+            } else {
+                ""
+            };
+            let text = format!("{prefix}{ty} always spec {{goal}} {{ prove!{{shown}}; }}{suffix}");
+            let file = clean(&text);
+            let [clause, proof] = file.regions() else {
+                panic!("{text} {:?}", file.regions())
+            };
+            assert_eq!(clause.kind, RegionKind::Always, "{text}");
+            assert_eq!(part(&text, clause.name.unwrap()), "spec");
+            assert_eq!(part(&text, clause.interior), "goal");
+            assert_eq!(proof.kind, RegionKind::Proof);
+            assert_eq!(part(&text, proof.interior), "shown");
+        }
+    }
+}
+
+#[test]
+fn nested_bound_separators_differ_from_addition_after_a_cast() {
+    for ty in [
+        "dyn",
+        "F(A) -> impl",
+        "dyn F(A) -> dyn T + +",
+        "F(A) -> impl G(B) -> dyn T + +",
+        "F(A) -> dyn G(B) -> H(C) -> impl T + /* outer */ +",
+        "F(A) -> impl G(B) -> dyn H(C) -> impl T + + +",
+        "F(A) -> impl G(B) -> dyn +",
+    ] {
+        for rhs in ["", " + { prove!{rhs}; x }", " + || -> T { prove!{rhs}; x }"] {
+            let text = format!(
+                "fn f<level l>() where l >= v as {ty}{rhs} requires {{pre}} {{ prove!{{outer}}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{outer}; }",
+                "{text}"
+            );
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            let mut expected = vec![(RegionKind::Requires, "pre"), (RegionKind::Proof, "outer")];
+            if !rhs.is_empty() {
+                expected.insert(0, (RegionKind::Proof, "rhs"));
+            }
+            assert_eq!(actual, expected, "{text}");
+        }
+    }
+}
+
+#[test]
+fn empty_trait_bounds_leave_comparisons_in_the_level_expression() {
+    for ty in ["dyn", "impl", "dyn Fn(A) -> impl", "F(A) -> dyn", "dyn X +"] {
+        for expr in [
+            "n as @ < prove!{rhs} >> 1",
+            "g(n as @ < a, b > ![prove!{rhs}])",
+            "g(n as @ < a, b > !{prove!{rhs}; true})",
+        ] {
+            let text = format!(
+                "fn f<level l>() where l >= {} ensures {{goal}} {{ prove!{{tail}}; }}",
+                expr.replace('@', ty)
+            );
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            assert_eq!(
+                actual,
+                [
+                    (RegionKind::Proof, "rhs"),
+                    (RegionKind::Ensures, "goal"),
+                    (RegionKind::Proof, "tail")
+                ],
+                "{text}"
+            );
         }
     }
 }
