@@ -169,7 +169,6 @@ enum Declaration {
     Container(Span),
     ClosureParameters,
     AfterParameters,
-    PossibleClause,
     InlineContract,
 }
 
@@ -361,7 +360,7 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
             let word = t.spelling(text);
-            if self.ends_level(word) {
+            if self.ends_level(t, word) {
                 self.finish_level();
             }
             self.recover_header(t);
@@ -737,10 +736,93 @@ impl<'a> Parser<'a> {
             }
     }
 
+    // Rattle distinguishes a contextual clause from a value by its next
+    // significant token. In particular, `for<'a>` is a binder and `spec &&`
+    // can end a type. A following operator or clause cannot name this one.
+    fn starts_clause(&self, token: Token) -> bool {
+        let word = token.spelling(self.file.text);
+        if matches!(word, "requires" | "ensures" | "ghost") {
+            return true;
+        }
+        if !Introducer::starts_clause(word) {
+            return false;
+        }
+        match self.after(token).next() {
+            Some((kind, _)) if word == "for" => Self::quoted(kind),
+            Some((_, "{")) => true,
+            Some((kind, next)) => Self::label(kind, next),
+            None => false,
+        }
+    }
+
+    fn label(kind: TokenKind, word: &str) -> bool {
+        matches!(kind, TokenKind::Word | TokenKind::EscapedName)
+            && !matches!(
+                word,
+                "as" | "if" | "in" | "else" | "for" | "requires" | "ensures" | "ghost"
+            )
+    }
+
+    fn quoted(kind: TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::StringLiteral | TokenKind::Character | TokenKind::Byte
+        )
+    }
+
+    fn clause(&self) -> Option<Introducer> {
+        let text = self.file.text;
+        let mut header = self.header.as_slice();
+        if let [.., keyword, name] = header
+            && keyword.spelling(text) == "for"
+            && Self::quoted(name.kind)
+        {
+            return Some(Introducer::new(
+                RegionKind::For,
+                keyword.span,
+                Some(name.span),
+                false,
+            ));
+        }
+        // A level predicate suspends its declaration. When it resumes,
+        // match the clause against the remaining where list. In
+        // `logic spec spec {p}` only the second spec introduces the clause.
+        if self.declaration_kind == Some(Declaration::Function)
+            && header
+                .first()
+                .is_some_and(|t| matches!(t.spelling(text), "," | "logic"))
+        {
+            let mut start = 0;
+            for (i, t) in header.iter().enumerate() {
+                if i < start {
+                    continue;
+                }
+                let before = &header[start..i];
+                let word = t.spelling(text);
+                // A trait list may be empty or end with a trailing plus.
+                let bound = before
+                    .last()
+                    .is_some_and(|p| matches!(p.spelling(text), ":" | "+"));
+                if word == "logic"
+                    && (bound || !expects_type(text, before))
+                    && header
+                        .get(i + 1)
+                        .is_some_and(|n| Self::label(n.kind, n.spelling(text)))
+                {
+                    start = i + 2;
+                } else if bound && Introducer::starts_clause(word) {
+                    start = i;
+                }
+            }
+            header = &header[start..];
+        }
+        Introducer::clause(text, header)
+    }
+
     // A closure without a result type or clauses can have any expression
     // as its body. Return to expression mode before consuming its first token.
     fn inline_header(&mut self, token: Token) -> bool {
-        use Declaration::{AfterParameters, ClosureParameters, InlineContract, PossibleClause};
+        use Declaration::{AfterParameters, ClosureParameters, InlineContract};
         let text = self.file.text;
         let word = token.spelling(text);
         let previous = self.previous_token().copied();
@@ -761,27 +843,7 @@ impl<'a> Parser<'a> {
                 if word == "move" && prev == Some("async") {
                     return true;
                 }
-                if matches!(word, "->" | "requires" | "ensures" | "ghost") {
-                    self.declaration_kind = Some(InlineContract);
-                    return true;
-                }
-                if Introducer::starts_clause(word) {
-                    self.declaration_kind = Some(PossibleClause);
-                    return true;
-                }
-                self.declaration_kind = None;
-            }
-            Some(PossibleClause) => {
-                // In `|| spec(x)`, spec is the callee. Wait for one more
-                // significant token before committing to the clause grammar.
-                let clause = if prev == Some("for") {
-                    token.kind == TokenKind::StringLiteral
-                } else {
-                    // Word tokens include expression keywords. A cast or
-                    // control-flow boundary cannot name a contract clause.
-                    word == "{" || (token.is_name() && !matches!(word, "as" | "if" | "in" | "else"))
-                };
-                if clause {
+                if word == "->" || self.starts_clause(token) {
                     self.declaration_kind = Some(InlineContract);
                     return true;
                 }
@@ -1173,7 +1235,7 @@ impl<'a> Parser<'a> {
         self.expects_operand(Some(prev))
     }
 
-    fn ends_level(&self, word: &str) -> bool {
+    fn ends_level(&self, token: Token, word: &str) -> bool {
         let Some(level) = self.levels.last() else {
             return false;
         };
@@ -1187,30 +1249,39 @@ impl<'a> Parser<'a> {
         {
             return false;
         }
-        // In `|| spec requires {p}`, spec is the value of the closure.
-        // A reserved word cannot serve as a contextual clause's name.
-        if self.declaration_kind == Some(Declaration::PossibleClause)
-            && matches!(word, "," | "requires" | "ensures" | "for" | "ghost")
-        {
-            return true;
-        }
         if self.declaration_kind.is_some() {
             return false;
         }
         if word == "," {
             return true;
         }
-        if (!matches!(word, "{" | "logic") && !Introducer::starts_clause(word))
-            || self.local == Some(Local::Binding)
-        {
+        if self.local == Some(Local::Binding) {
             return false;
         }
         if word == "{" {
             // A cast can end either in the never type or in a macro.
             return !self.is_macro() && !self.condition_operand(level.structs);
         }
+        if word == "logic" {
+            if !self
+                .after(token)
+                .next()
+                .is_some_and(|(k, s)| Self::label(k, s))
+            {
+                return false;
+            }
+        } else if !self.starts_clause(token) {
+            return false;
+        }
         let prev = self.previous_token();
-        match prev.map(|t| t.spelling(self.file.text)) {
+        let text = self.file.text;
+        if matches!(self.local, Some(Local::Cast { .. }))
+            && prev.is_some_and(|t| !matches!(t.spelling(text), "dyn" | "impl" | "+"))
+            && expects_type(text, &self.header)
+        {
+            return false;
+        }
+        match prev.map(|t| t.spelling(text)) {
             Some("}") => true,
             Some("." | "::" | "as") => false,
             _ => !self.expects_operand(prev),
@@ -1355,7 +1426,7 @@ impl<'a> Parser<'a> {
         let text = self.file.text;
         if self.declaration_kind == Some(Declaration::InlineContract)
             && let Some(owner) = self.function()
-            && let Some(intro) = Introducer::clause(text, &self.header)
+            && let Some(intro) = self.clause()
         {
             self.guest(open, owner, intro);
             self.reset_header();
@@ -1366,7 +1437,7 @@ impl<'a> Parser<'a> {
         if let Some(id) = self.pending {
             let item = &self.file.items[id];
             let intro = match item.kind {
-                ItemKind::Function => Introducer::clause(text, &self.header),
+                ItemKind::Function => self.clause(),
                 ItemKind::Ghost => Some(Introducer::new(
                     RegionKind::Ghost,
                     item.keyword,

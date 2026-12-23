@@ -2291,3 +2291,148 @@ fn a_condition_can_omit_an_operand_or_end_in_a_contextual_name() {
         }
     }
 }
+
+#[test]
+fn contextual_names_and_binders_belong_to_the_cast_before_a_level_operand() {
+    for ty in [
+        "dyn logic",
+        "impl logic",
+        "dyn T + logic",
+        "dyn spec",
+        "dyn always",
+        "dyn canceled",
+        "dyn total_if",
+        "dyn panics_only_if",
+        "dyn T + for<'a> Tr<'a>",
+        "impl ?for<'a> spec<'a>",
+        "F(A) -> dyn logic<T>",
+    ] {
+        for operand in ["{ 1 }", "prove!{inside}", "|| -> T { prove!{inside}; x }"] {
+            let text = format!(
+                "fn f<level l>() where l >= x as {ty} /* tail */ && {operand} ensures {{post}} {{ prove!{{live}}; }}"
+            );
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            let actual: Vec<_> = file
+                .regions()
+                .iter()
+                .map(|r| (r.kind, part(&text, r.interior)))
+                .collect();
+            let mut expected = vec![(RegionKind::Ensures, "post"), (RegionKind::Proof, "live")];
+            if operand.contains("inside") {
+                expected.insert(0, (RegionKind::Proof, "inside"));
+            }
+            assert_eq!(actual, expected, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_predicate_or_type_can_end_with_a_clause_word() {
+    for bound in [
+        "m logic spec",
+        "{ m } /* next */ logic always",
+        "n, logic total_if",
+        "n as &'a spec",
+        "n as dyn ?always",
+        "n as dyn for<'a> spec",
+    ] {
+        let text = format!("fn f<level l>() where l >= {bound} {{ prove!{{live}}; }}");
+        let file = clean(&text);
+        assert_eq!(
+            part(&text, file.items()[0].body.unwrap()),
+            "{ prove!{live}; }",
+            "{text}"
+        );
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(file.regions()[0].kind, RegionKind::Proof);
+    }
+}
+
+#[test]
+fn a_complete_level_bound_leaves_real_clauses_for_its_declaration() {
+    for clause in [
+        "requires {pre}",
+        "ensures {post}",
+        "spec {goal}",
+        "always label {p}",
+        "for \"id\" {x}",
+        "for 'z' {x}",
+    ] {
+        for ty in ["dyn X", "dyn X +", "dyn for<'a> Tr<'a>", "T"] {
+            let text =
+                format!("fn f<level l>() where l >= v as {ty} {clause} {{ prove!{{live}}; }}");
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(file.regions().len(), 2, "{text}");
+            assert_eq!(
+                part(&text, file.regions()[0].keyword),
+                clause.split_whitespace().next().unwrap()
+            );
+            assert_eq!(file.regions()[1].kind, RegionKind::Proof);
+        }
+    }
+}
+
+#[test]
+fn logic_predicates_cannot_supply_a_clause_keyword_or_label() {
+    for where_list in [
+        "l >= 1 logic spec",
+        "l >= {m}, logic always",
+        "l >= k, logic l logic total_if",
+        "l >= {k} logic l logic spec",
+        "l >= m, T: Trait logic spec",
+        "l >= m, T: Some<A, B> logic spec",
+        "l >= m, T: Foo(A) -> Y logic spec",
+    ] {
+        for clause in ["", "spec {goal}", "always {goal}", "spec always {goal}"] {
+            let text = format!("fn f<level l>() where {where_list} {clause} {{ prove!{{live}}; }}");
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.regions().len(),
+                if clause.is_empty() { 1 } else { 2 },
+                "{text}"
+            );
+            if !clause.is_empty() {
+                let r = &file.regions()[0];
+                assert_eq!(
+                    r.keyword.start() as usize,
+                    text.rfind(clause).unwrap(),
+                    "{text}"
+                );
+                assert_eq!(
+                    r.name.map(|name| part(&text, name)),
+                    clause.starts_with("spec always").then_some("always")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_bound_list_leaves_both_the_keyword_and_label() {
+    for bound in ["T:", "T: X +"] {
+        let text = format!(
+            "fn f<level l, T>() where l >= m, {bound} always spec {{goal}} {{ prove!{{shown}}; }}"
+        );
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 2, "{text}");
+        let clause = &file.regions()[0];
+        assert_eq!(clause.kind, RegionKind::Always);
+        assert_eq!(part(&text, clause.name.unwrap()), "spec");
+    }
+}
