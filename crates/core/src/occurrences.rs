@@ -33,11 +33,17 @@ pub fn collect_sites(text: &str, file: &RattleFile<'_>) -> Vec<Site> {
         for (i, &token) in tokens.iter().enumerate() {
             let word = token.spelling(text);
             if !token.is_trivia() {
+                if new_line {
+                    fields.start_line(word, column);
+                }
                 let projected = continues_path(&tokens[..i], text);
                 let right = &tokens[i + 1..];
                 let dotted = right.first().is_some_and(|t| t.spelling(text) == ".");
-                let standalone = !projected && !dotted;
-                fields.advance(word, standalone, column, new_line);
+                // Dots in a field list separate keywords too. Elsewhere,
+                // a dot must have a segment on the right to qualify a word.
+                let qualified = dotted && right.get(1).is_some_and(|&t| piece(t, text));
+                let standalone = fields.active() || !(projected || qualified);
+                fields.advance(word, standalone, column);
                 if !fields.active()
                     && !projected
                     && dotted
@@ -76,11 +82,20 @@ impl Fields {
         self.listing || self.braces != 0
     }
 
-    fn advance(&mut self, word: &str, standalone: bool, column: usize, new_line: bool) {
-        if new_line && self.braces == 0 && self.open.is_some_and(|start| column <= start) {
+    fn start_line(&mut self, word: &str, column: usize) {
+        // Until the first use, a closing delimiter can line up with open.
+        let closer = !self.listing && word.starts_with([')', '}', '⦄', ']', '!']);
+        if self.braces == 0
+            && self
+                .open
+                .is_some_and(|start| column < start || (column == start && !closer))
+        {
             self.open = None;
             self.listing = false;
         }
+    }
+
+    fn advance(&mut self, word: &str, standalone: bool, column: usize) {
         let start = self.mark.take().unwrap_or(column);
         match word {
             "pub" | "abbrev" | "axiom" | "unfoldable" if standalone => self.mark = Some(start),
@@ -97,8 +112,12 @@ impl Fields {
     }
 }
 
-fn piece(token: Token) -> bool {
-    token.is_name() || token.kind == TokenKind::Number
+// Standalone operator and bracket tokens are still name characters
+// when they touch an escape. The bang of a hole marker is separate.
+fn piece(token: Token, text: &str) -> bool {
+    token.is_name()
+        || token.kind == TokenKind::Number
+        || matches!(token.spelling(text), "[" | "]" | "=" | "|" | ":")
 }
 
 // Neither an invalid scalar nor an unpaired escape terminator is a
@@ -108,7 +127,7 @@ fn broken(token: Token, text: &str) -> bool {
 }
 
 fn joins_name(token: Token, text: &str) -> bool {
-    piece(token) || broken(token, text) || token.spelling(text) == "."
+    piece(token, text) || broken(token, text) || token.spelling(text) == "."
 }
 
 fn continues_path(before: &[Token], text: &str) -> bool {
@@ -127,7 +146,7 @@ fn site(text: &str, owner: Span, qualifier: Span, right: &[Token]) -> Option<Sit
     let dot = dot.span;
     let at = dot.end() as usize;
     let insertion = Span::checked(text, at, at).ok()?;
-    let count = tail.iter().take_while(|&&t| piece(t)).count();
+    let count = tail.iter().take_while(|&&t| piece(t, text)).count();
     let (parts, rest) = tail.split_at(count);
     if rest
         .first()

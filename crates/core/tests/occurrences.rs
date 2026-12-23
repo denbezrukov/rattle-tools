@@ -197,3 +197,59 @@ fn a_byte_spelling_cannot_join_an_escaped_atom() {
     let source = "fn f() requires { specs.«a»b'q' specs.ok } {}";
     assert_eq!(members(source), ["ok"]);
 }
+
+#[test]
+fn tight_operators_are_part_of_a_name_even_when_tokenized_as_punctuation() {
+    for op in ["=", "|", ":"] {
+        for name in [
+            format!("{op}«specs».value"),
+            format!("specs.«in»{op}"),
+            format!("specs.◌«in»{op}"),
+        ] {
+            let source = format!("fn demo() requires {{ {name} specs.ok }} {{}}");
+            assert_eq!(members(&source), ["ok"], "{name}");
+        }
+        let source =
+            format!("fn f() requires {{ {op} «specs».x specs.«in» {op} specs.«in»◌{op} }} {{}}");
+        assert_eq!(members(&source), ["x", "«in»", &format!("«in»◌{op}")]);
+    }
+    let source =
+        "fn f() requires { [«specs».value ] [ specs.«in»] [ specs.good ] {!specs.«in»!} } {}";
+    assert_eq!(members(source), ["good", "«in»"]);
+}
+
+#[test]
+fn only_qualifying_dots_join_listing_keywords() {
+    for phrase in [
+        "open M use. specs.x",
+        "open. use specs.x",
+        "use { y.open } use specs.x",
+        "open M use. { specs.x }",
+        "open M use y.use specs.x",
+    ] {
+        let source = format!("fn f() ensures {{\n {phrase}\n}} {{}}");
+        assert!(sites(&source).is_empty(), "{phrase}");
+    }
+    for phrase in [
+        "open M use y.open specs.x",
+        "open M use { y.open } specs.x",
+        "y.open M use specs.x",
+        "open M use.x specs.x",
+        "open M use\n open.x use specs.x",
+    ] {
+        let source = format!("fn f() ensures {{\n {phrase}\n}} {{}}");
+        assert_eq!(members(&source), ["x"], "{phrase}");
+    }
+}
+
+#[test]
+fn aligned_closers_continue_an_open_until_use() {
+    for (open, close) in [("(", ")"), ("{", "}"), ("⦃", "⦄"), ("[ ", "]"), ("", "!")] {
+        let source = format!(
+            "fn f() requires {{\n open {open}A\n {close} use\n    specs.field\n specs.after\n}} {{}}"
+        );
+        assert_eq!(members(&source), ["after"], "{close}");
+    }
+    let source = "fn f() ensures {\n  open A use y\n  ! specs.after\n} {}";
+    assert_eq!(members(source), ["after"]);
+}
