@@ -78,9 +78,11 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         cursor: TokenCursor::new(text, limits),
         file,
         blocks: Vec::new(),
+        conditions: Vec::new(),
         header: Vec::new(),
         angle_depth: 0,
         generic_close: None,
+        cast_end: None,
         result_paths: Vec::new(),
         local: None,
         type_groups: Vec::new(),
@@ -116,7 +118,29 @@ impl Location {
     }
 }
 
+// A block-like statement can end without a semicolon. Its closing brace
+// then allows a new closure or qualified path. A block used as an operand
+// (e.g. let n = { x } < y) instead leaves the same punctuation infix.
+#[derive(Clone, Copy, PartialEq)]
+enum Statement {
+    Start,
+    BlockLike,
+    Pattern,
+    Guard,
+    Path,
+    Expression,
+}
+
+// Conditions can contain block operands and other conditions. Only
+// the body of a match switches to pattern syntax at each arm.
+struct Condition {
+    depth: usize,
+    is_match: bool,
+}
+
 struct Block {
+    statement: Statement,
+    arms: bool,
     open: Span,
     item: Option<usize>,
     /// Nearest enclosing function, including through anonymous blocks.
@@ -282,11 +306,14 @@ struct Parser<'a> {
     cursor: TokenCursor<'a>,
     file: RattleFile<'a>,
     blocks: Vec<Block>,
+    conditions: Vec<Condition>,
     // Significant tokens of the current header, with bracketed groups elided.
     header: Vec<Token>,
     angle_depth: usize,
     // Distinguish the end of type arguments from a comparison or shift.
     generic_close: Option<Span>,
+    // A never type or trailing bound separator can end a cast.
+    cast_end: Option<Span>,
     result_paths: Vec<ResultPath>,
     local: Option<Local>,
     type_groups: Vec<TypeGroup>,
@@ -398,6 +425,7 @@ impl<'a> Parser<'a> {
                     self.header.push(t)
                 }
             }
+            self.track_statement(t);
         }
         let refused = self
             .cursor
@@ -553,7 +581,7 @@ impl<'a> Parser<'a> {
                     || match name.spelling(text) {
                         // A type named prove is a macro. An array length
                         // or const expression has its own expression context.
-                        "prove" => self.in_type_path(),
+                        "prove" => self.in_type_path() || self.in_pattern(),
                         // A bang can also be negation or the never type,
                         // including after a borrow, pointer or impl's 'for'.
                         "return" | "break" | "if" | "while" | "match" | "yield" | "in" | "else"
@@ -566,6 +594,84 @@ impl<'a> Parser<'a> {
             }
             _ => false,
         }
+    }
+
+    fn in_pattern(&self) -> bool {
+        // A constant argument or an array length in a pattern starts
+        // a new expression, in which prove! again introduces a proof.
+        self.local == Some(Local::Binding)
+            || self.declaration_kind == Some(Declaration::ClosureParameters)
+            || self.blocks.last().is_some_and(|b| {
+                b.statement == Statement::Pattern
+                    && self
+                        .type_groups
+                        .last()
+                        .is_none_or(|g| g.depth <= b.host_depth)
+            })
+    }
+
+    fn track_statement(&mut self, token: Token) {
+        use Statement::*;
+        let depth = self.cursor.depth();
+        let text = self.file.text;
+        let word = token.spelling(text);
+        // Discard pending bodies at the boundary of a damaged expression.
+        while self
+            .conditions
+            .pop_if(|c| c.depth > depth || (c.depth == depth && word == ";"))
+            .is_some()
+        {}
+        let Some(block) = self.blocks.last() else {
+            return;
+        };
+        // Nested arguments and array lengths need their own operators.
+        if depth != block.host_depth + 1 || token.span == block.open {
+            return;
+        }
+        let next = match (block.statement, word) {
+            (Pattern, "if") if block.arms => Guard,
+            (Pattern | Guard, "=>") if block.arms => Start,
+            (Pattern | Guard, _) => return,
+            (_, ",") if block.arms && self.angle_depth == 0 && !self.in_signature() => Pattern,
+            (_, ";") => Start,
+            (Start, "#" | "[") => Start, // Attributes precede the statement.
+            (BlockLike, "}") if self.conditions.last().is_some_and(|c| c.depth == depth) => {
+                BlockLike
+            }
+            (Start | BlockLike, "}")
+                if block.arms
+                    && !matches!(
+                        self.after(token).next(),
+                        Some((_, "else" | "finally" | "." | "?"))
+                    ) =>
+            {
+                Pattern
+            }
+            (Start | BlockLike, "}") => Start,
+            (BlockLike, _) => BlockLike,
+            (
+                Start,
+                "if" | "while" | "match" | "for" | "else" | "loop" | "unsafe" | "do" | "finally",
+            ) => BlockLike,
+            (Start, "const") if matches!(self.after(token).next(), Some((_, "{"))) => BlockLike,
+            (Start, _) if token.kind == TokenKind::Lifetime => BlockLike,
+            (Start, "return" | "break" | "yield" | "async" | "move" | "let") => Expression,
+            // A plain path with a braced macro call also ends a statement.
+            // Its braces were consumed together by group() or guest().
+            (Start, "::") | (Path, "::" | "!") => Path,
+            (Start, _) if token.is_name() => Path,
+            (Path, _)
+                if token.is_name()
+                    && matches!(self.header.as_slice(), [.., colon, _] if colon.spelling(text) == "::") =>
+            {
+                Path
+            }
+            // A match arm needs a comma here. Without it this call can
+            // still be the left operand in the arm expression.
+            (Path, "{") if !block.arms => Start,
+            _ => Expression,
+        };
+        self.blocks.last_mut().unwrap().statement = next;
     }
 
     fn previous_token(&self) -> Option<&Token> {
@@ -591,9 +697,15 @@ impl<'a> Parser<'a> {
                     "move" | "return" | "async" | "break" | "in" | "mut" | "const" | "if" | "while"
                     | "match" | "yield",
                 ) => true,
-                Some(")" | "]" | "}" | "?" | "." | "::") => false,
+                Some("}") => self.blocks.last().is_some_and(|b| {
+                    matches!(b.statement, Statement::Start | Statement::Pattern)
+                        && self.cursor.depth() == b.host_depth + 1
+                }),
+                Some(")" | "]" | "?" | "." | "::") => false,
                 Some(_) => previous.is_some_and(|t| {
-                    t.kind == TokenKind::Punctuation && self.generic_close != Some(t.span)
+                    t.kind == TokenKind::Punctuation
+                        && self.generic_close != Some(t.span)
+                        && self.cast_end != Some(t.span)
                 }),
             }
     }
@@ -604,9 +716,8 @@ impl<'a> Parser<'a> {
         use Declaration::{AfterParameters, ClosureParameters, InlineContract, PossibleClause};
         let text = self.file.text;
         let word = token.spelling(text);
-        // A closing brace clears the header but still ends a pattern
-        // or expression before a following infix operator.
-        let prev = self.previous_token().map(|t| t.spelling(text));
+        let previous = self.previous_token().copied();
+        let prev = previous.map(|t| t.spelling(text));
         match self.declaration_kind {
             Some(ClosureParameters) => {
                 if matches!(word, "if" | "=>" | ")" | "]") {
@@ -653,7 +764,7 @@ impl<'a> Parser<'a> {
             Some(_) => return false,
             None => {}
         }
-        let operand = self.expects_operand(self.previous_token());
+        let operand = self.expects_operand(previous.as_ref());
         self.declaration_kind = match word {
             "async" => Some(AfterParameters),
             "||" if operand => Some(AfterParameters),
@@ -719,6 +830,7 @@ impl<'a> Parser<'a> {
         self.header.clear();
         self.angle_depth = 0;
         self.generic_close = None;
+        self.cast_end = None;
         self.result_paths.clear();
         self.local = None;
         self.damaged_header = false;
@@ -841,9 +953,10 @@ impl<'a> Parser<'a> {
         };
         if !starts_path
             || !self.in_type_path()
-            || !Self::follows_arrow(self.file.text, &self.header)
-            // A reference can use pin mut or pin const. Otherwise pin is a name.
+            // Check the modifier before walking back to an arrow. Otherwise
+            // each pin in a chain of references revisits every earlier one.
             || (word == "pin" && matches!(self.after(token).next(), Some((_, "mut" | "const"))))
+            || !Self::follows_arrow(self.file.text, &self.header)
         {
             return;
         }
@@ -867,9 +980,85 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // Generic arguments can end just before a bang. A cast is ambiguous
-    // during editing: preserve calls after '<' and do not treat shifts or
-    // comparisons as proof that a macro starts.
+    // Returns true for a comparison or shift that must not be reconsidered
+    // as the start of a qualified type or generic argument list.
+    fn track_cast(&mut self, token: Token, word: &str, start: usize, bounds: bool) -> bool {
+        let depth = self.cursor.depth();
+        let prev = self.header.last().map(|t| t.spelling(self.file.text));
+        // A borrow lifetime introduces a type. A lifetime bound ends one.
+        let borrow_lifetime = matches!(self.header.as_slice(), [.., borrow, lifetime]
+            if lifetime.kind == TokenKind::Lifetime && matches!(borrow.spelling(self.file.text), "&" | "&&"));
+        let binary = matches!(word, "&&" | "&" | "*")
+            && !matches!(
+                prev,
+                Some(
+                    "as" | "<"
+                        | "<<"
+                        | "("
+                        | "["
+                        | ","
+                        | "&"
+                        | "&&"
+                        | "->"
+                        | "="
+                        | ":"
+                        | "const"
+                        | "mut"
+                )
+            )
+            && !borrow_lifetime;
+        // Negative constant arguments start with a separate minus.
+        let negative = self.angle_depth != 0 && matches!(prev, Some("<" | ","));
+        // A completed argument list, grouped type or terminal bound
+        // cannot take another '<'. A shift or a later argument may
+        // supply a misleading closing angle in the same expression.
+        let complete = matches!(prev, Some("!" | "_" | ")" | "]" | "}" | ">" | ">>" | "+"))
+            || (!borrow_lifetime
+                && self
+                    .header
+                    .last()
+                    .is_some_and(|t| t.kind == TokenKind::Lifetime));
+        let comparison = self.angle_depth == 0
+            && matches!(word, "<" | "<<")
+            && prev != Some("::")
+            && (complete || {
+                let mut limits = self.remaining();
+                limits.max_tokens += 1; // Include the current angle token in the probe.
+                !self
+                    .cast_angles
+                    .closes(self.file.text, token.span.start(), limits)
+            });
+        let trailing_plus = word == "+" && prev != Some("+") && (bounds || self.in_result_bounds());
+        if self.angle_depth == 0 && (word == "!" || trailing_plus) {
+            self.cast_end = Some(token.span);
+        }
+        if depth < start
+            || comparison
+            || binary
+            || (word == "-" && !negative)
+            || (matches!(word, ">" | ">>") && self.angle_depth < word.len())
+            || ends_cast(word)
+            || (word == "+"
+                && self.angle_depth == 0
+                && (prev == Some("+")
+                    || (self.result_paths.is_empty() && !(bounds && self.next_bound(token)))))
+            || (word == "," && depth == start && self.angle_depth == 0)
+        {
+            self.local = None;
+            self.angle_depth = 0;
+            self.result_paths.clear();
+        } else if self.angle_depth == 0
+            && self.result_paths.is_empty()
+            && matches!(word, "dyn" | "impl")
+        {
+            self.local = Some(Local::Cast {
+                depth: start,
+                bounds: true,
+            });
+        }
+        comparison
+    }
+
     fn track_type(&mut self, token: Token, word: &str) {
         use Local::*;
         let depth = self.cursor.depth();
@@ -878,63 +1067,9 @@ impl<'a> Parser<'a> {
             depth: start,
             bounds,
         }) = self.local
+            && self.track_cast(token, word, start, bounds)
         {
-            let prev = self.header.last().map(|t| t.spelling(self.file.text));
-            let binary = matches!(word, "&&" | "&" | "*")
-                && !matches!(
-                    prev,
-                    Some(
-                        "as" | "<"
-                            | "<<"
-                            | "("
-                            | "["
-                            | ","
-                            | "&"
-                            | "&&"
-                            | "->"
-                            | "="
-                            | ":"
-                            | "const"
-                            | "mut"
-                    )
-                )
-                // A borrow lifetime introduces a type. A lifetime bound ends one.
-                && !matches!(self.header.as_slice(), [.., borrow, lifetime]
-                    if lifetime.kind == TokenKind::Lifetime && matches!(borrow.spelling(self.file.text), "&" | "&&"));
-            // Negative constant arguments start with a separate minus.
-            let negative = self.angle_depth != 0 && matches!(prev, Some("<" | ","));
-            let mut limits = self.remaining();
-            limits.max_tokens += 1; // Include the current angle token in the probe.
-            let comparison = self.angle_depth == 0
-                && matches!(word, "<" | "<<")
-                && prev != Some("::")
-                && !self
-                    .cast_angles
-                    .closes(self.file.text, token.span.start(), limits);
-            if depth < start
-                || comparison
-                || binary
-                || (word == "-" && !negative)
-                || (matches!(word, ">" | ">>") && self.angle_depth < word.len())
-                || ends_cast(word)
-                || (word == "+"
-                    && self.angle_depth == 0
-                    && self.result_paths.is_empty()
-                    && !(bounds && self.next_bound(token)))
-                || (word == "," && depth == start && self.angle_depth == 0)
-            {
-                self.local = None;
-                self.angle_depth = 0;
-                self.result_paths.clear();
-            } else if self.angle_depth == 0
-                && self.result_paths.is_empty()
-                && matches!(word, "dyn" | "impl")
-            {
-                self.local = Some(Cast {
-                    depth: start,
-                    bounds: true,
-                });
-            }
+            return;
         }
         let change = angle_change(word);
         if matches!(word, ">" | ">>") && self.angle_depth >= word.len() {
@@ -952,8 +1087,22 @@ impl<'a> Parser<'a> {
             .is_some()
         {}
         if self.angle_depth == 0 && !self.in_signature() {
+            let guard = word == "if"
+                && self.blocks.last().is_some_and(|b| {
+                    b.arms && b.statement == Statement::Pattern && depth == b.host_depth + 1
+                });
+            let condition =
+                !guard && !self.in_type_path() && matches!(word, "if" | "match" | "while" | "for");
+            if condition {
+                self.conditions.push(Condition {
+                    depth,
+                    is_match: word == "match",
+                });
+            }
             self.local = match (self.local, word) {
                 (_, "let" | "static") => Some(Binding),
+                (_, "for") if condition => Some(Binding),
+                (Some(Binding), "in") => None,
                 (_, "type") => Some(Alias),
                 (Some(Binding), ":") | (Some(Alias), "=" | ">=" | ">>=") => Some(Type),
                 (_, ":")
@@ -1100,7 +1249,35 @@ impl<'a> Parser<'a> {
             .map(|item| item.name);
         let parent = self.function();
         let check_body = parent.is_none() && function.is_some();
+        let depth = self.cursor.depth() - 1;
+        let pattern = !self.in_type_argument()
+            && (self.in_pattern()
+                || (self.local == Some(Local::Type) && !self.type_groups.is_empty()));
+        // In if {x} < y { ... } the first block supplies an operand.
+        // Leave the condition pending until the body actually begins.
+        let arms = if !pattern
+            && resume.is_none()
+            && self.conditions.last().is_some_and(|c| c.depth == depth)
+        {
+            let prev = self.previous_token();
+            let operand = self.expects_operand(prev)
+                || prev.is_some_and(|t| {
+                    matches!(
+                        t.spelling(self.file.text),
+                        "unsafe" | "loop" | "else" | "do" | "finally"
+                    )
+                });
+            !operand && self.conditions.pop().is_some_and(|c| c.is_match)
+        } else {
+            false
+        };
         self.blocks.push(Block {
+            statement: if pattern || arms {
+                Statement::Pattern
+            } else {
+                Statement::Start
+            },
+            arms,
             open: open.span,
             item,
             function: function.or(parent),
@@ -1152,6 +1329,9 @@ impl<'a> Parser<'a> {
             return;
         }
         if let Some(id) = block.item {
+            if let Some(parent) = self.blocks.last_mut() {
+                parent.statement = Statement::Start;
+            }
             self.file.items[id].body = Some(
                 Span::checked(
                     self.file.text,

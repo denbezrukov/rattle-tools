@@ -1745,3 +1745,246 @@ fn casts_to_bound_lists_keep_the_types_in_later_bounds() {
         assert_eq!(file.regions().len(), 1, "{text}");
     }
 }
+
+#[test]
+fn the_never_type_ends_a_cast_operand() {
+    for ty in [
+        "!",
+        "&'a pin mut !",
+        "fn(A) -> !",
+        "F(A) -> !",
+        "dyn T + Fn(A) -> !",
+    ] {
+        for op in ["<", "<<", "|"] {
+            let text =
+                format!("fn f() {{ let y = |x: [T; v as {ty} {op} prove!{{shown}}]| {{x}}; }}");
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+
+    // Prefix negation still takes an operand, including a qualified path.
+    for expr in [
+        "!<prove!(hidden) as Tr>::ok",
+        "v as ! | !<m<T>!(hidden) as Tr>::ok",
+        "v as ! < <m<T>!(hidden) as Tr>::n",
+    ] {
+        let text = format!("fn f() {{ let v = {expr}; prove!{{shown}}; }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+    }
+}
+
+#[test]
+fn comparisons_after_a_complete_cast_type_do_not_take_later_angles() {
+    for ty in [
+        "!",
+        "_",
+        "(T)",
+        "[T]",
+        "fn(A)",
+        "W<T>",
+        "M!(safe)",
+        "F(A) -> dyn T + 'a",
+    ] {
+        for expr in [
+            "v as @ < prove!{shown} >> 1",
+            "consume(v as @ < prove!{shown}, b > ![true])",
+        ] {
+            let text = format!(
+                "fn f() {{ let y = || -> [T; {}] {{x}}; }}",
+                expr.replace('@', ty)
+            );
+            let file = clean(&text);
+            assert_eq!(
+                file.macro_groups().len(),
+                usize::from(ty == "M!(safe)"),
+                "{text}"
+            );
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+
+    // A name can still take arguments, and a type can start with a qualifier.
+    for ty in [
+        "M<prove!{hidden}>",
+        "M::<prove!{hidden}>",
+        "<prove!{hidden} as Tr>::Name",
+        "&'a <prove!{hidden} as Tr>::Name",
+        "F() -> <prove!{hidden}>::Name",
+    ] {
+        let text = format!("fn f() {{ let y = v as {ty}; }}");
+        let file = clean(&text);
+        assert!(file.regions().is_empty(), "{text}");
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn a_trailing_bound_separator_ends_the_type_before_an_operator() {
+    for ty in [
+        "dyn T +",
+        "impl Trait +",
+        "fn() -> dyn T +",
+        "F(A) -> dyn T + 'a +",
+        "F(A) -> dyn Fn(B) -> ! +",
+    ] {
+        for op in ["|", "<", "<<", "+"] {
+            let text = format!("fn f() {{ let y = v as {ty} {op} prove!{{shown}}; }}");
+            let file = clean(&text);
+            assert!(file.macro_groups().is_empty(), "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_block_statement_can_precede_a_qualified_path_or_closure() {
+    for statement in [
+        "if ok {}",
+        "if ok {} else {}",
+        "{}",
+        "while ok {}",
+        "match x {}",
+        "unsafe {}",
+        "const {}",
+        "loop {break;}",
+    ] {
+        for body in ["<@ as Tr>::n", "|p: @| p", "|| -> @ { x }"] {
+            let expr = body.replace('@', "m<T>!(fn phantom() {} prove!{hidden})");
+            let text = format!(
+                "fn f() {{ let y = |x: [T; {{ {statement} {expr} }}]| {{ prove!{{shown}} }}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        }
+    }
+    for lhs in [
+        "consume({x} < @)",
+        "let x = if ok { x } else { y } | @",
+        "return unsafe { x } < @",
+        "take(S { x } | @)",
+    ] {
+        let text = format!("fn f() {{ {}; }}", lhs.replace('@', "prove!{shown}"));
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+    }
+}
+
+#[test]
+fn repeated_pin_modifiers_leave_the_result_macro_intact() {
+    for access in ["pin mut", "pin const"] {
+        let borrows = format!("&'a {access} ").repeat(4096);
+        let text =
+            format!("fn f() {{ let y = || -> F(A) -> {borrows}! !(p) {{ prove!{{shown}} }}; }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1);
+        assert_eq!(file.regions().len(), 1);
+        assert_eq!(part(&text, file.regions()[0].interior), "shown");
+    }
+}
+
+#[test]
+fn blocks_used_in_conditions_leave_the_operators_infix() {
+    for stmt in [
+        "if {x} < @ {}",
+        "if ok && unsafe {x} | @ {}",
+        "match if ok {x} else {y} < @ { _ => () }",
+        "while const {x} << @ {}",
+        "for _ in loop {break 1;} | @ {}",
+        "const X: U = {x} < @;",
+        "return ::m!{safe} < @;",
+    ] {
+        let text = format!("fn f() {{ {}; }}", stmt.replace('@', "prove!{shown}"));
+        let file = clean(&text);
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+        assert_eq!(
+            file.macro_groups().len(),
+            usize::from(stmt.contains("{safe}")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn prove_in_a_pattern_is_a_macro_but_the_guard_and_result_are_expressions() {
+    for pattern in [
+        "@",
+        "Some(@)",
+        "S { x: @ }",
+        "(S { x: @ }, y)",
+        "[S { x: @ }]",
+        "S { x: S { y: @ } }",
+    ] {
+        let pattern = pattern.replace('@', "prove!(fn phantom() {} prove!{fake})");
+        for expr in [
+            "{ let # = prove!{live}; 0 }",
+            "{ if let # = x { prove!{live}; } 0 }",
+            "{ for # in xs { prove!{live}; } 0 }",
+            "match x { # if prove!{live} => 0, _ => 1 }",
+            "match x { _ => {}, # => prove!{live} }",
+            "match prove!{live} { # => 1, _ => 0 }",
+            "take(|#: T| { prove!{live}; 1 })",
+        ] {
+            let text = format!(
+                "fn f() {{ let y = || -> W<{{ {} }}> {{ v }}; }}",
+                expr.replace('#', &pattern)
+            );
+            let file = clean(&text);
+            assert_eq!(file.items().len(), 1, "{text}");
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+        }
+    }
+}
+
+#[test]
+fn proofs_remain_visible_in_expressions_nested_in_patterns_and_match_arms() {
+    for expr in [
+        "match x { P::<{prove!{live}}> => 1, _ => 0 }",
+        "match x { P::<[T; prove!{live}]> => 1, _ => 0 }",
+        "match x { x if ok => f(1, prove!{live}), _ => 0 }",
+        "match x { _ => if b {1} else if prove!{live} {2} else {3} }",
+        "match x { _ => |a,b| prove!{live} }",
+        "match x { _ => S { x: prove!{live} } }",
+        "match if ok {prove!{live}; v} else {w} { _ => 0 }",
+        "{let s = S { x: prove!{live} }; 0}",
+    ] {
+        let text = format!("fn f() {{ let y = |x: [T; {expr}]| {{ x }}; }}");
+        let file = clean(&text);
+        assert!(file.macro_groups().is_empty(), "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+    }
+}
+
+#[test]
+fn a_braced_macro_in_a_match_arm_can_be_the_left_operand() {
+    for op in ["<", "<<", "|"] {
+        let text =
+            format!("fn f() {{ match x {{ a => q::m!{{p}} {op} prove!{{shown}}, _ => 0 }} }}");
+        let file = clean(&text);
+        assert_eq!(file.macro_groups().len(), 1, "{text}");
+        assert_eq!(file.regions().len(), 1, "{text}");
+        assert_eq!(part(&text, file.regions()[0].interior), "shown", "{text}");
+    }
+
+    // At statement level the same call may end without a semicolon.
+    let text = "fn f() { q::m!{p} <prove!(hidden) as Tr>::n; }";
+    let file = clean(text);
+    assert_eq!(file.macro_groups().len(), 2);
+    assert!(file.regions().is_empty());
+}
