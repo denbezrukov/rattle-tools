@@ -275,3 +275,44 @@ fn a_comparison_and_negation_still_expose_live_calls() {
         one_gap(source, "call(");
     }
 }
+
+#[test]
+fn joint_angle_tokens_end_type_arguments_before_the_next_comma() {
+    for expression in [
+        "f::<T>==a",
+        "f::<T>>=a",
+        "f::<T>=a",
+        "f::<A<T>>==a",
+        "other::m::<Wrapper<T>>=a",
+        "<T as V>::g::<A<B<C>>>=a",
+    ] {
+        let source = format!("fn f() {{ foo({expression},,b); }}");
+        one_gap(&source, "a,");
+        let later = format!("fn f() {{ foo({expression}, g::<T>(,b)); }}");
+        one_gap(&later, "g::<T>(");
+    }
+}
+
+#[test]
+fn a_joint_comparison_or_assignment_does_not_make_a_tuple_a_call() {
+    for expression in [
+        "f::<T>>",
+        "f::<T>>=",
+        "f::<T>=",
+        "f::<A<T>>=",
+        "f::<T>==",
+        "v >=",
+    ] {
+        let source = format!("fn f() {{ foo({expression}(,x),,b); }}");
+        // Only the missing argument in foo is a call-list error.
+        one_gap(&source, "x),");
+    }
+}
+
+#[test]
+fn an_operator_after_type_arguments_cannot_hide_a_later_statement() {
+    for expression in ["f::<T>==a", "m::<A<T>>=a", "v::<T>>=a"] {
+        let source = format!("fn f() {{ let _ = {expression}; g::<T>(,b); }}");
+        one_gap(&source, "g::<T>(");
+    }
+}

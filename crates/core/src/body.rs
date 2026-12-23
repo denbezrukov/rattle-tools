@@ -154,9 +154,12 @@ fn check(
             {
                 frame.angles += word.len();
             }
-            ">" | ">>" if let Some(frame) = stack.last_mut() => {
-                value = frame.angles == word.len();
-                frame.angles = frame.angles.saturating_sub(word.len());
+            ">" | ">>" | ">=" | ">>=" if let Some(frame) = stack.last_mut() => {
+                // In `f::<T>==x` the lexer joins the closing angle to
+                // the first '='. Consume the angle but keep the operator.
+                let angles = word.trim_end_matches('=').len();
+                value = frame.angles == angles && !word.ends_with('=');
+                frame.angles = frame.angles.saturating_sub(angles);
             }
             _ => {}
         }
