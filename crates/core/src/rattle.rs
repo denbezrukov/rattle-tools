@@ -136,11 +136,13 @@ enum Statement {
 // the body of a match switches to pattern syntax at each arm.
 struct Condition {
     depth: usize,
+    structs: bool,
     is_match: bool,
 }
 
 struct LevelBound {
     depth: usize,
+    structs: bool,
     declaration: Declaration,
     item: usize,
 }
@@ -1103,6 +1105,7 @@ impl<'a> Parser<'a> {
         self.declaration();
         if let Some(item) = self.pending.take() {
             self.levels.push(LevelBound {
+                structs: false,
                 depth: self.cursor.depth(),
                 declaration,
                 item,
@@ -1118,26 +1121,56 @@ impl<'a> Parser<'a> {
         self.declaration_kind = Some(level.declaration);
     }
 
-    // A condition disallows a record literal at its outermost path.
-    // The value of a return or break is parsed with literals enabled.
-    fn jump_path(&self) -> bool {
-        let text = self.file.text;
-        let mut tail = self.header.as_slice();
-        while let [before @ .., name] = tail {
-            if !name.is_name() {
-                return false;
+    // Conditions normally exclude record literals. A return value or an
+    // explicit break value is an ordinary expression and enables them again.
+    // Keep that choice across operators and blocks at the same depth only.
+    fn jump_value(&mut self, token: Token, word: &str, depth: usize) {
+        if word == "break" {
+            let mut next = self.after(token).peekable();
+            next.next_if(|(kind, _)| *kind == TokenKind::Lifetime);
+            if matches!(next.next(), Some((_, "{"))) {
+                return;
             }
-            if let [path @ .., sep] = before
-                && sep.spelling(text) == "::"
-            {
-                tail = path;
-                continue;
-            }
-            return matches!(before, [.., jump] if matches!(jump.spelling(text), "return" | "break"))
-                || matches!(before, [.., jump, label]
-                    if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime);
         }
-        false
+        if let Some(condition) = self.conditions.last_mut().filter(|c| c.depth == depth) {
+            condition.structs = true;
+        } else if let Some(level) = self.levels.last_mut().filter(|l| l.depth == depth) {
+            level.structs = true;
+        }
+    }
+
+    // The same brace decision applies to a level condition, a loop and a
+    // match scrutinee. A range or break can omit its operand before a body.
+    fn condition_operand(&self, structs: bool) -> bool {
+        let Some(prev) = self.previous_token() else {
+            return true;
+        };
+        let text = self.file.text;
+        if matches!(self.header.as_slice(), [.., jump, label]
+            if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime)
+        {
+            return structs;
+        }
+        match prev.spelling(text) {
+            "break" | ".." | "..=" => return structs,
+            "unsafe" | "loop" | "else" | "do" => return true,
+            // A completed do block reset the header before this word.
+            "finally" if self.header.len() == 1 => return true,
+            "}" | "true" | "false" | "_" | "continue" | "await" => return false,
+            _ => {}
+        }
+        if structs && !matches!(self.local, Some(Local::Cast { .. })) {
+            if self.generic_close == Some(prev.span) {
+                return true;
+            }
+            if prev.is_name()
+                && !matches!(self.header.as_slice(),
+                [.., dot, _] if dot.spelling(text) == ".")
+            {
+                return true;
+            }
+        }
+        self.expects_operand(Some(prev))
     }
 
     fn ends_level(&self, word: &str) -> bool {
@@ -1167,27 +1200,19 @@ impl<'a> Parser<'a> {
         if word == "," {
             return true;
         }
-        if (word != "{" && !Introducer::starts_clause(word)) || self.local == Some(Local::Binding) {
+        if (!matches!(word, "{" | "logic") && !Introducer::starts_clause(word))
+            || self.local == Some(Local::Binding)
+        {
             return false;
         }
-        // At this depth braces can still supply an operand, as in
-        // `m + {1}`. A complete block always ends an operand here.
-        let prev = self.previous_token();
-        let text = self.file.text;
         if word == "{" {
-            if matches!(self.header.as_slice(), [.., jump, label]
-                if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime)
-            {
-                return true;
-            }
-            if self.jump_path() {
-                return false;
-            }
+            // A cast can end either in the never type or in a macro.
+            return !self.is_macro() && !self.condition_operand(level.structs);
         }
-        match prev.map(|t| t.spelling(text)) {
-            Some("}" | "..") => true,
-            Some("break") if word == "{" => true,
-            Some("." | "::" | "unsafe" | "loop" | "else" | "do" | "finally" | "as") => false,
+        let prev = self.previous_token();
+        match prev.map(|t| t.spelling(self.file.text)) {
+            Some("}") => true,
+            Some("." | "::" | "as") => false,
             _ => !self.expects_operand(prev),
         }
     }
@@ -1231,7 +1256,10 @@ impl<'a> Parser<'a> {
                 self.conditions.push(Condition {
                     depth,
                     is_match: word == "match",
+                    structs: false,
                 });
+            } else if matches!(word, "return" | "break") {
+                self.jump_value(token, word, depth);
             }
             self.local = match (self.local, word) {
                 (_, "let" | "static") => Some(Binding),
@@ -1394,16 +1422,9 @@ impl<'a> Parser<'a> {
         let arms = if !pattern
             && resume.is_none()
             && self.declaration_kind != Some(Declaration::InlineContract)
-            && self.conditions.last().is_some_and(|c| c.depth == depth)
+            && let Some(condition) = self.conditions.last().filter(|c| c.depth == depth)
         {
-            let prev = self.previous_token();
-            let operand = self.expects_operand(prev)
-                || prev.is_some_and(|t| {
-                    matches!(
-                        t.spelling(self.file.text),
-                        "unsafe" | "loop" | "else" | "do" | "finally"
-                    )
-                });
+            let operand = self.condition_operand(condition.structs);
             !operand && self.conditions.pop().is_some_and(|c| c.is_match)
         } else {
             false

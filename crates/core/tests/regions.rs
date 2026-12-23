@@ -2117,6 +2117,7 @@ fn the_end_of_a_level_expression_is_not_a_clause() {
         "break",
         "break 'outer",
         "return S { field: 1 }",
+        "return { 0 } logic l",
         "break name::S { field: 1 }",
         "0..",
         "x as W<T>",
@@ -2182,5 +2183,111 @@ fn a_closure_in_a_level_bound_retains_its_contract_and_ownership() {
             ],
             "{text}"
         );
+    }
+}
+
+#[test]
+fn a_cast_macro_group_in_a_level_bound_precedes_the_real_body() {
+    for ty in ["M", "W<T>", "prove", "F(A) -> B", "F(A) -> [T; 2]"] {
+        for group in ["{hidden}", "(hidden)", "[hidden]"] {
+            let text = format!(
+                "fn f<level l>() where l >= x as {ty}!{group} ensures {{post}} {{ prove!{{live}}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(file.macro_groups().len(), 1, "{text}");
+            let opaque = &file.tokens()[file.macro_groups()[0].clone()];
+            assert_eq!(
+                opaque
+                    .iter()
+                    .map(|t| part(&text, t.span))
+                    .collect::<String>(),
+                group,
+                "{text}"
+            );
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.regions().iter().map(|r| r.kind).collect::<Vec<_>>(),
+                [RegionKind::Ensures, RegionKind::Proof],
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_jump_value_can_contain_a_record_inside_a_condition() {
+    for value in [
+        "return X::<T> { y: 1 }",
+        "break 'outer <T as Tr>::X { y: 1 }",
+        "return ::X { y: 1 }",
+        "return 1 + X { y: 1 }",
+        "return 0.. spec { y: 1 }",
+        "break &X { y: 1 }",
+        "return X::<T>::Y { y: 1 }",
+        "return x as T",
+        "return (x)",
+        "return true",
+        "return x.y",
+        "return if ok { 0 } else { 1 }",
+    ] {
+        let matched = format!("match {value} {{ _ => n }}");
+        for bound in [value, &matched] {
+            let text = format!(
+                "fn f<level l>() where l >= {bound} requires {{pre}} {{ prove!{{live}}; }}"
+            );
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.regions().iter().map(|r| r.kind).collect::<Vec<_>>(),
+                [RegionKind::Requires, RegionKind::Proof],
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_condition_can_omit_an_operand_or_end_in_a_contextual_name() {
+    for value in [
+        "0..",
+        "0..=",
+        "..",
+        "..=",
+        "break",
+        "break 'outer",
+        "finally",
+        "x.finally",
+        "x::finally",
+        "x as finally",
+        "do {1} finally {2}",
+    ] {
+        for bound in [
+            value.to_string(),
+            format!("match {value} {{ prove!(hidden) => n }}"),
+            format!("if {value} {{1}} else {{2}}"),
+        ] {
+            let text = format!("fn f<level l>() where l >= {bound} {{ prove!{{live}}; }}");
+            let file = clean(&text);
+            assert_eq!(
+                part(&text, file.items()[0].body.unwrap()),
+                "{ prove!{live}; }",
+                "{text}"
+            );
+            assert_eq!(
+                file.macro_groups().len(),
+                usize::from(bound.starts_with("match")),
+                "{text}"
+            );
+            assert_eq!(file.regions().len(), 1, "{text}");
+            assert_eq!(part(&text, file.regions()[0].interior), "live", "{text}");
+        }
     }
 }
