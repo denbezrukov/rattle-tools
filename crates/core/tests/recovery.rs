@@ -211,3 +211,67 @@ fn hints_are_not_calls_and_negated_arrays_are_expressions() {
         assert_eq!(found[0].span.start() as usize, s.rfind(',').unwrap());
     }
 }
+
+fn one_gap(source: &str, before: &str) {
+    let at = source.find(before).unwrap() + before.len();
+    assert_eq!(&source[at..at + 1], ",");
+    let found = extra(source);
+    assert_eq!(found.len(), 1, "{source} {found:?}");
+    assert_eq!(found[0].cause, Cause::ExpectedExpression, "{source}");
+    assert_eq!(
+        found[0].span,
+        Span::checked(source, at, at + 1).unwrap(),
+        "{source}"
+    );
+    let mut repaired = source.to_string();
+    repaired.insert(at, '0');
+    assert_eq!(extra(&repaired), [], "{repaired}");
+}
+
+#[test]
+fn explicit_type_arguments_keep_the_macro_payload_out_of_the_call_list() {
+    for name in ["m::<T>", "m::<Pair<A,B>>", "a::m::<u8>"] {
+        for payload in ["(hidden(,x))", "[hidden(,x)]", "{hidden(,x)}"] {
+            let source = format!("fn f() {{ let v = {name}!{payload}; seen(,y); }}");
+            one_gap(&source, "seen(");
+        }
+    }
+}
+
+#[test]
+fn closure_type_groups_hide_only_the_macro_payload() {
+    for closure in [
+        "|x: (m::<T>!(hidden(,x)), T)| {x}",
+        "|| -> [m!(hidden(,x)); 2] { x }",
+        "|| -> W<{ m::<T>![hidden(,x)] }> { x }",
+    ] {
+        let source = format!("fn f() {{ let y = {closure}; seen(,y); }}");
+        one_gap(&source, "seen(");
+    }
+}
+
+#[test]
+fn level_predicates_leave_the_real_function_body_visible() {
+    for predicate in [
+        "{ m + 1 }",
+        "v as W<T>!{hidden}",
+        "x as dyn logic && { 1 }",
+        "|| -> dyn T + requires {p} { x }",
+    ] {
+        let source = format!(
+            "fn f<level l>() where l >= {predicate} ensures {{q}} {{ call(,x); prove!{{live}}; }}"
+        );
+        one_gap(&source, "call(");
+    }
+}
+
+#[test]
+fn a_comparison_and_negation_still_expose_live_calls() {
+    for source in [
+        "fn f() { i > ![call(,x)]; }",
+        "fn f() { g(x as dyn < a, b > ![call(,x)]); }",
+        "fn f() { let k = || -> [T; g(x as dyn < a, b > ![call(,x)])] { x }; }",
+    ] {
+        one_gap(source, "call(");
+    }
+}
