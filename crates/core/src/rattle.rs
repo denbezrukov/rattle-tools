@@ -79,6 +79,7 @@ pub fn parse_rattle(text: &str, limits: Limits) -> RattleFile<'_> {
         file,
         blocks: Vec::new(),
         conditions: Vec::new(),
+        levels: Vec::new(),
         header: Vec::new(),
         angle_depth: 0,
         generic_close: None,
@@ -136,6 +137,12 @@ enum Statement {
 struct Condition {
     depth: usize,
     is_match: bool,
+}
+
+struct LevelBound {
+    depth: usize,
+    declaration: Declaration,
+    item: usize,
 }
 
 struct Block {
@@ -307,6 +314,7 @@ struct Parser<'a> {
     file: RattleFile<'a>,
     blocks: Vec<Block>,
     conditions: Vec<Condition>,
+    levels: Vec<LevelBound>,
     // Significant tokens of the current header, with bracketed groups elided.
     header: Vec<Token>,
     angle_depth: usize,
@@ -350,8 +358,12 @@ impl<'a> Parser<'a> {
                 }
                 _ => {}
             }
+            let word = t.spelling(text);
+            if self.ends_level(word) {
+                self.finish_level();
+            }
             self.recover_header(t);
-            match t.spelling(text) {
+            match word {
                 "{" | "[" | "(" if self.is_macro() => {
                     let start = self.file.tokens.len() - 1;
                     let end = self.group(t);
@@ -427,6 +439,9 @@ impl<'a> Parser<'a> {
             }
             self.track_statement(t);
         }
+        if !self.levels.is_empty() {
+            self.finish_level();
+        }
         let refused = self
             .cursor
             .diagnostics()
@@ -487,6 +502,16 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&self) -> Option<Span> {
+        // An expression in a level predicate belongs to the suspended
+        // declaration. A block within it inherits that owner on entry.
+        if let Some(level) = self.levels.last()
+            && self
+                .blocks
+                .last()
+                .is_none_or(|b| b.host_depth < level.depth)
+        {
+            return Some(self.file.items[level.item].name);
+        }
         self.blocks.last().and_then(|b| b.function)
     }
 
@@ -1059,9 +1084,118 @@ impl<'a> Parser<'a> {
         comparison
     }
 
+    // A level predicate in a where list has a full expression on its right.
+    // Suspend the named item while the ordinary expression reader handles
+    // calls, patterns, closures, block operands and nested declarations.
+    fn start_level(&mut self, word: &str) {
+        let Some(declaration @ (Declaration::Function | Declaration::Container(_))) =
+            self.declaration_kind
+        else {
+            return;
+        };
+        if word != ">="
+            || self.angle_depth != 0
+            || !matches!(self.header.as_slice(), [.., sep, name]
+                if name.is_name() && matches!(sep.spelling(self.file.text), "where" | ","))
+        {
+            return;
+        }
+        self.declaration();
+        if let Some(item) = self.pending.take() {
+            self.levels.push(LevelBound {
+                depth: self.cursor.depth(),
+                declaration,
+                item,
+            });
+            self.reset_header();
+        }
+    }
+
+    fn finish_level(&mut self) {
+        let level = self.levels.pop().unwrap();
+        self.reset_header();
+        self.pending = Some(level.item);
+        self.declaration_kind = Some(level.declaration);
+    }
+
+    // A condition disallows a record literal at its outermost path.
+    // The value of a return or break is parsed with literals enabled.
+    fn jump_path(&self) -> bool {
+        let text = self.file.text;
+        let mut tail = self.header.as_slice();
+        while let [before @ .., name] = tail {
+            if !name.is_name() {
+                return false;
+            }
+            if let [path @ .., sep] = before
+                && sep.spelling(text) == "::"
+            {
+                tail = path;
+                continue;
+            }
+            return matches!(before, [.., jump] if matches!(jump.spelling(text), "return" | "break"))
+                || matches!(before, [.., jump, label]
+                    if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime);
+        }
+        false
+    }
+
+    fn ends_level(&self, word: &str) -> bool {
+        let Some(level) = self.levels.last() else {
+            return false;
+        };
+        let depth = self.cursor.depth() - usize::from(word == "{");
+        if depth < level.depth || (depth == level.depth && word == ";") {
+            return true;
+        }
+        if depth != level.depth
+            || self.angle_depth != 0
+            || self.conditions.last().is_some_and(|c| c.depth == depth)
+        {
+            return false;
+        }
+        // In `|| spec requires {p}`, spec is the value of the closure.
+        // A reserved word cannot serve as a contextual clause's name.
+        if self.declaration_kind == Some(Declaration::PossibleClause)
+            && matches!(word, "," | "requires" | "ensures" | "for" | "ghost")
+        {
+            return true;
+        }
+        if self.declaration_kind.is_some() {
+            return false;
+        }
+        if word == "," {
+            return true;
+        }
+        if (word != "{" && !Introducer::starts_clause(word)) || self.local == Some(Local::Binding) {
+            return false;
+        }
+        // At this depth braces can still supply an operand, as in
+        // `m + {1}`. A complete block always ends an operand here.
+        let prev = self.previous_token();
+        let text = self.file.text;
+        if word == "{" {
+            if matches!(self.header.as_slice(), [.., jump, label]
+                if jump.spelling(text) == "break" && label.kind == TokenKind::Lifetime)
+            {
+                return true;
+            }
+            if self.jump_path() {
+                return false;
+            }
+        }
+        match prev.map(|t| t.spelling(text)) {
+            Some("}" | "..") => true,
+            Some("break") if word == "{" => true,
+            Some("." | "::" | "unsafe" | "loop" | "else" | "do" | "finally" | "as") => false,
+            _ => !self.expects_operand(prev),
+        }
+    }
+
     fn track_type(&mut self, token: Token, word: &str) {
         use Local::*;
         let depth = self.cursor.depth();
+        self.start_level(word);
         self.track_result_bounds(token, word);
         if let Some(Cast {
             depth: start,
@@ -1255,8 +1389,11 @@ impl<'a> Parser<'a> {
                 || (self.local == Some(Local::Type) && !self.type_groups.is_empty()));
         // In if {x} < y { ... } the first block supplies an operand.
         // Leave the condition pending until the body actually begins.
+        // A closure with a result or clauses has its own required block.
+        // Its enclosing condition still needs a body after the closure.
         let arms = if !pattern
             && resume.is_none()
+            && self.declaration_kind != Some(Declaration::InlineContract)
             && self.conditions.last().is_some_and(|c| c.depth == depth)
         {
             let prev = self.previous_token();
