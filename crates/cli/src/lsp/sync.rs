@@ -1,0 +1,244 @@
+//! Select one local pair and map only those two client URIs to host events.
+use lsp_server::Notification;
+use lsp_types::{
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    InitializeParams, TextDocumentContentChangeEvent,
+};
+use rattle_tools_host::{Event, PairFile, PairRoot, Session};
+use serde::Deserialize;
+use serde_json::Value;
+use std::path::PathBuf;
+use url::Url;
+
+const ROOT_REQUIRED: &str = "Select one local file workspace for the Rattle pair.";
+const INVALID_ROOT: &str =
+    "Use an absolute local file URI without dot segments, queries or fragments.";
+
+pub(super) struct Workspace {
+    root: PathBuf,
+    pub session: Session,
+}
+
+// Serde can decode a Rust struct from a positional array. That would turn
+// e.g. a six-element list into ClientCapabilities and claim the session.
+// Compare the structure of recognized fields with their wire representation
+// once at startup. Unknown extension fields and arbitrary options stay legal.
+fn same_containers(given: &Value, wire: &Value) -> bool {
+    match (given, wire) {
+        (Value::Object(a), Value::Object(b)) => b
+            .iter()
+            .all(|(key, value)| a.get(key).is_none_or(|item| same_containers(item, value))),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(item, value)| same_containers(item, value))
+        }
+        (Value::Object(_) | Value::Array(_), _) | (_, Value::Object(_) | Value::Array(_)) => false,
+        _ => true,
+    }
+}
+
+impl Workspace {
+    pub fn open(params: Value) -> Result<Self, &'static str> {
+        let uri = |value: &Value| value.as_str().and_then(local_path).ok_or(INVALID_ROOT);
+        let root = match params.get("rootUri") {
+            Some(v) if !v.is_null() => Some(uri(v)?),
+            _ => None,
+        };
+        let folder = match params.get("workspaceFolders") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(list)) => match list.as_slice() {
+                [] => None,
+                [one] => Some(uri(&one["uri"])?),
+                _ => return Err(ROOT_REQUIRED),
+            },
+            _ => return Err(ROOT_REQUIRED),
+        };
+        if let (Some(a), Some(b)) = (&root, &folder)
+            && a != b
+        {
+            return Err("The workspace folder and root URI must select the same directory.");
+        }
+        let root = folder.or(root).ok_or(ROOT_REQUIRED)?;
+        let wire = InitializeParams::deserialize(&params)
+            .and_then(serde_json::to_value)
+            .map_err(|_| "Invalid initialize parameters.")?;
+        if !same_containers(&params, &wire) {
+            return Err("Use named fields for initialization objects.");
+        }
+        let pair =
+            PairRoot::open(&root).map_err(|_| "Cannot open the selected local pair directory.")?;
+        Ok(Self {
+            root,
+            session: Session::new(pair),
+        })
+    }
+
+    pub fn file(&self, uri: &str) -> Option<PairFile> {
+        if uri.ends_with('/') {
+            return None;
+        }
+        let path = local_path(uri)?;
+        [PairFile::Caller, PairFile::Provider]
+            .into_iter()
+            .find(|f| self.root.join(f.path()) == path)
+    }
+
+    pub fn update(&mut self, n: Notification) {
+        let Some(file) = n
+            .params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .and_then(|u| self.file(u))
+        else {
+            return;
+        };
+        let event = match n.method.as_str() {
+            "textDocument/didOpen" => {
+                let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(n.params) else {
+                    return;
+                };
+                let doc = p.text_document;
+                Event::Open {
+                    file,
+                    version: doc.version,
+                    text: doc.text.into(),
+                }
+            }
+            "textDocument/didChange" => {
+                // The untagged full-change type also accepts unknown keys.
+                // Reject the whole array if even one edit carries a range.
+                if n.params["contentChanges"].as_array().is_none_or(|edits| {
+                    edits.iter().any(|e| {
+                        !e.is_object() || e.get("range").is_some() || e.get("rangeLength").is_some()
+                    })
+                }) {
+                    return;
+                }
+                let Ok(mut p) = serde_json::from_value::<DidChangeTextDocumentParams>(n.params)
+                else {
+                    return;
+                };
+                let Some(TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
+                    last,
+                )) = p.content_changes.pop()
+                else {
+                    return;
+                };
+                Event::Change {
+                    file,
+                    version: p.text_document.version,
+                    text: last.text.into(),
+                }
+            }
+            "textDocument/didClose" => {
+                if serde_json::from_value::<DidCloseTextDocumentParams>(n.params).is_err() {
+                    return;
+                }
+                Event::Close(file)
+            }
+            _ => return,
+        };
+        // A notification has no reply. A rejected event preserves its prior state.
+        let _ = self.session.apply(event);
+    }
+}
+
+// URL parsers can remove escaped dot segments, tabs and newlines before the
+// client path is checked. Validate the original spelling, then decode once.
+fn local_path(uri: &str) -> Option<PathBuf> {
+    let (scheme, rest) = uri.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("file")
+        || !rest.starts_with('/')
+        || rest.contains(['?', '#', '\\'])
+        || rest.chars().any(|c| c.is_control() || c == ' ')
+    {
+        return None;
+    }
+    let path = if let Some(network) = rest.strip_prefix("//") {
+        let (authority, path) = network.split_once('/')?;
+        if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        path
+    } else {
+        rest.strip_prefix('/')?
+    };
+    for escape in path.split('%').skip(1) {
+        let byte = escape.get(..2)?;
+        if !byte.bytes().all(|c| c.is_ascii_hexdigit())
+            || matches!(u8::from_str_radix(byte, 16).ok()?, 0 | b'/' | b'\\')
+        {
+            return None;
+        }
+    }
+    for segment in path.strip_suffix('/').unwrap_or(path).split('/') {
+        if (segment.is_empty() && !path.is_empty())
+            || matches!(
+                segment.replace("%2e", ".").replace("%2E", ".").as_str(),
+                "." | ".."
+            )
+        {
+            return None;
+        }
+    }
+    Url::parse(uri).ok()?.to_file_path().ok()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn full_text_only_and_ordered() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/m1/a")
+            .canonicalize()
+            .unwrap();
+        let uri = Url::from_file_path(path.join("specs/Lib.antt")).unwrap();
+        let mut ws = Workspace::open(
+            json!({"capabilities":{},"rootUri":Url::from_file_path(&path).unwrap()}),
+        )
+        .unwrap();
+        let saved = ws.session.snapshot();
+        ws.update(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({
+                "textDocument":{"uri":uri,"languageId":"antt","version":0,"text":"unsaved"}
+            }),
+        ));
+        let opened = ws.session.snapshot();
+        assert_eq!(opened.version(PairFile::Provider), Some(0));
+        assert_eq!(opened.input().provider().text(), Ok("unsaved"));
+        let change = |version: i32, changes: Value| {
+            Notification::new(
+                "textDocument/didChange".into(),
+                json!({"textDocument":{"uri":uri,"version":version},"contentChanges":changes}),
+            )
+        };
+        for changes in [
+            json!([]),
+            json!([{"text":"first"},{"text":0}]),
+            json!([{"range":{},"text":"x"},{"text":"last"}]),
+            json!([{"text":"one"},{"rangeLength":2,"text":"two"}]),
+            json!([{"range":null,"text":"x"}]),
+            json!([["invalid"]]),
+        ] {
+            ws.update(change(1, changes.clone()));
+            assert_eq!(ws.session.snapshot(), opened, "{changes}");
+        }
+        ws.update(change(1, json!([{"text":"first"},{"text":"last"}])));
+        let latest = ws.session.snapshot();
+        assert_eq!(latest.input().provider().text(), Ok("last"));
+        ws.update(change(1, json!([{"text":"stale"}])));
+        assert_eq!(ws.session.snapshot(), latest);
+        ws.update(Notification::new(
+            "textDocument/didClose".into(),
+            json!({"textDocument":{"uri":uri}}),
+        ));
+        assert_eq!(ws.session.snapshot().input(), saved.input());
+    }
+}
