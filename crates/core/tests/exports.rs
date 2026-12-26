@@ -568,3 +568,115 @@ fn dotted_reference_segments_can_be_numeric() {
         assert!(table.exports()[0].equations.is_empty());
     }
 }
+
+#[test]
+fn operator_holes_alternate_with_atoms() {
+    for name in [
+        "◌",
+        "◌◌",
+        "larg◌◌er",
+        "x◌◌",
+        "◌◌«in»",
+        "«a»◌◌«b»",
+        "a«b»",
+        "«a»b",
+        "«a»«b»",
+        "◌«»",
+        "«_»◌x",
+        "◌«?x»",
+        "◌«deriving»◌",
+        "◌«a◌b»",
+        "«a»◌«b c»",
+    ] {
+        for line in [format!("pub {name} : T"), format!("pub f : {name}")] {
+            let text = format!("pub before : T\n{line}\npub after : T\n");
+            let table = index(&text);
+            assert!(!table.is_complete(), "{text} {table:?}");
+            assert_eq!(names(&text, &table), ["before", "after"], "{line}");
+            assert_eq!(table.diagnostics()[0].code, "syntax.declaration", "{line}");
+        }
+    }
+}
+
+#[test]
+fn operator_spellings_keep_their_full_spans() {
+    for (plain, escaped) in [
+        ("a◌b", "a◌«b»"),
+        ("◌in◌", "◌«in»◌"),
+        ("a◌b", "«a»◌b"),
+        ("β◌0◌λ", "«β»◌«0»◌«λ»"),
+        ("◌+◌", "◌«+»◌"),
+        ("in◌then", "«in»◌«then»"),
+    ] {
+        let text = format!("pub {plain} : T\n{escaped} x = x\npub {escaped} : U\n{plain} y = y\n");
+        let table = index(&text);
+        assert!(
+            table.is_complete() && table.diagnostics().is_empty(),
+            "{text} {table:?}"
+        );
+        assert_eq!(names(&text, &table), [plain, escaped]);
+        for (export, head) in table.exports().iter().zip([escaped, plain]) {
+            assert_eq!(export.equations.len(), 1);
+            let start = text.find(&format!("\n{head} ")).unwrap() + 1;
+            assert_eq!(
+                export.equations[0],
+                Span::checked(&text, start, start + head.len()).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn escaped_atoms_do_not_join_across_gaps_or_delimiters() {
+    for line in [
+        "pub«f» : T",
+        "pub «f»: T",
+        "pub «f» :«T»",
+        "pub «f»◌ «g» : T",
+        "pub «f»{- -}◌g : T",
+    ] {
+        let table = index(line);
+        assert!(
+            table.exports().is_empty() && !table.is_complete(),
+            "{line} {table:?}"
+        );
+    }
+    let text = "pub «f»◌«g»{l} : T\ninfixl 6 «f»◌g\nunfolding M.f◌«g»\nf◌g(x) = x\nf◌«g» =\n";
+    let table = index(text);
+    assert_eq!(names(text, &table), ["«f»◌«g»"]);
+    assert!(table.is_complete(), "{table:?}");
+    let heads = table.exports()[0]
+        .equations
+        .iter()
+        .map(|&s| spelling(text, s))
+        .collect::<Vec<_>>();
+    assert_eq!(heads, ["f◌g", "f◌«g»"]);
+    assert_eq!(table.diagnostics()[0].code, "syntax.equation");
+}
+
+#[test]
+fn spelling_alone_does_not_make_a_name() {
+    // Removing the escapes can turn a name into a numeral or a named hole.
+    // Neither pattern can supply a simple equation head.
+    for (name, pattern) in [("«0»", "0"), ("?q◌«a»", "?q◌a")] {
+        let text = format!("pub {name} : T\n{pattern} x = x\n");
+        let table = index(&text);
+        assert_eq!(names(&text, &table), [name]);
+        assert!(table.exports()[0].equations.is_empty());
+    }
+    let text = "pub α◌«in»◌β : T\n";
+    for max_tokens in 1..=12 {
+        let table = index_spec(
+            text,
+            Limits {
+                max_tokens,
+                ..Limits::default()
+            },
+        );
+        if table.is_complete() {
+            assert_eq!(names(text, &table), ["α◌«in»◌β"]);
+        } else {
+            assert!(table.exports().is_empty(), "{max_tokens} {table:?}");
+        }
+    }
+}

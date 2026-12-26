@@ -11,6 +11,15 @@ pub(super) struct Part<'a> {
     pub depth: usize,
 }
 
+impl Part<'_> {
+    fn name_piece(self) -> bool {
+        matches!(
+            self.kind,
+            TokenKind::Word | TokenKind::EscapedName | TokenKind::Number
+        ) || matches!(self.text, "[" | "]" | ":" | "=" | "|")
+    }
+}
+
 // AnTT has names made of symbols. Only freestanding delimiters participate
 // in layout. M.] and an escaped name are both ordinary name segments.
 fn closer(part: Part<'_>) -> Option<&'static str> {
@@ -45,7 +54,24 @@ impl<'a> Declaration<'a> {
         }
     }
 
-    fn push(&mut self, part: Part<'a>) {
+    fn push(&mut self, text: &'a str, part: Part<'a>) {
+        // The lossless lexer splits around each escaped atom. Keep the
+        // entire touching run for validation, even in a malformed name
+        // such as `pub«x»`. Trivia and dots always end the segment.
+        if let Some(left) = self.parts.last_mut()
+            && left.span.end() == part.span.start()
+            && (part.kind == TokenKind::EscapedName || left.text.ends_with('»'))
+            && left.name_piece()
+            && part.name_piece()
+        {
+            let start = left.span.start() as usize;
+            let end = part.span.end() as usize;
+            left.span = Span::checked(text, start, end).expect("adjacent token boundaries");
+            left.text = &text[start..end];
+            left.kind = TokenKind::EscapedName;
+            return;
+        }
+
         // The lexer splits {! and !} so every brace still has its own span.
         if part.kind == TokenKind::Punctuation
             && part.text == "!"
@@ -127,12 +153,15 @@ pub(super) fn declarations<'a>(
                 }
             }
             line_head = false;
-            current.push(Part {
-                text: s,
-                kind: t.kind,
-                span: t.span,
-                depth: current.groups.len(),
-            });
+            current.push(
+                text,
+                Part {
+                    text: s,
+                    kind: t.kind,
+                    span: t.span,
+                    depth: current.groups.len(),
+                },
+            );
         }
         if let Some(i) = s.rfind(['\n', '\r']) {
             line_head = true;

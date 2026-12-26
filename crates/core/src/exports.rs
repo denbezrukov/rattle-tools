@@ -49,6 +49,7 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
             TokenKind::Damaged | TokenKind::Unknown => true,
             TokenKind::Punctuation => matches!(p.text, "@" | "»"),
             TokenKind::EscapedName => !is_name(*p),
+            TokenKind::Word => invalid_holes(p.text),
             _ => false,
         });
         let malformed = problem.is_some();
@@ -149,12 +150,11 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         {
             return index.reject(Cause::InvalidDeclaration, name.span);
         }
-        let key = unescape(name.text);
         if marks.is_empty()
             && let Some(i) = equation
         {
             if let Some((owner, id)) = previous
-                && owner == key
+                && same_name(owner, name.text)
             {
                 index.exports[id].equations.push(name.span);
                 active = previous;
@@ -180,7 +180,7 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         }
         if public {
             if !marks.iter().any(|p| p.text == "axiom") {
-                active = Some((key, index.exports.len()));
+                active = Some((name.text, index.exports.len()));
             }
             index.exports.push(Export {
                 name: name.span,
@@ -208,26 +208,50 @@ pub(crate) fn unescape(s: &str) -> &str {
         .unwrap_or(s)
 }
 
+// Only escape delimiters disappear in the canonical spelling. Compare
+// without copying a long signature for each of its equations.
+fn same_name(a: &str, b: &str) -> bool {
+    fn spelling(s: &str) -> impl Iterator<Item = char> {
+        s.chars().filter(|&c| !matches!(c, '«' | '»'))
+    }
+    a == b || spelling(a).eq(spelling(b))
+}
+
+fn invalid_holes(s: &str) -> bool {
+    s == "◌" || s.contains("◌◌")
+}
+
+fn valid_atom(atom: &str) -> bool {
+    if !atom.contains(['«', '»']) {
+        return true;
+    }
+    let word = unescape(atom);
+    if matches!(word, "" | "_" | "deriving") || word.starts_with('?') {
+        return false;
+    }
+    // A leading ordinary letter lets escaped keywords, numerals and
+    // comment markers use the lexer's exact word-boundary and Unicode
+    // rules without interpreting the inner spelling as a standalone token.
+    let probe = format!("x{word}");
+    let mut cursor = TokenCursor::new(
+        &probe,
+        Limits {
+            max_tokens: 1,
+            max_nesting: 0,
+        },
+    );
+    cursor
+        .next_token(Language::Antt)
+        .is_some_and(|t| t.kind == TokenKind::Word && t.span.end() as usize == probe.len())
+}
+
 fn is_name(p: Part<'_>) -> bool {
+    if invalid_holes(p.text) {
+        return false;
+    }
     if p.kind == TokenKind::EscapedName {
-        let word = unescape(p.text);
-        if matches!(word, "" | "_" | "deriving") || word.starts_with('?') || word.contains('◌') {
-            return false;
-        }
-        // A leading ordinary letter lets escaped keywords, numerals and
-        // comment markers use the lexer's exact word-boundary and Unicode
-        // rules without interpreting the inner spelling as a standalone token.
-        let probe = format!("x{word}");
-        let mut cursor = TokenCursor::new(
-            &probe,
-            Limits {
-                max_tokens: 1,
-                max_nesting: 0,
-            },
-        );
-        return cursor
-            .next_token(Language::Antt)
-            .is_some_and(|t| t.kind == TokenKind::Word && t.span.end() as usize == probe.len());
+        // Only a hole may touch an escaped atom on either side.
+        return p.text.split('◌').all(valid_atom);
     }
     p.kind == TokenKind::Word
         && !p.text.starts_with('?')
