@@ -7,14 +7,27 @@ no proof checking, workspace discovery, formatting or automatic fixes.
 
 ## Try it offline
 
-Use a separate desktop profile. This profile associates `.rt` with Rattle
+Use a fresh desktop profile. If replacing an earlier development VSIX,
+use an empty extensions directory too. These builds share a version.
+This profile associates `.rt` with Rattle
 (including files the built-in R support might otherwise take), `.antt` with
 surface AnTT, and `.core.antt` with plain text. Ordinary `.rs` files keep
 their existing handler. Coloring works without a server.
 
 1. From the repository root, build the matching server with
    `cargo build --release --locked --offline -p rattle-tools --bin rattle-tools`.
-   Use a trusted build. Keep the executable outside the folder you open.
+   Install a private copy outside the folder you open. Cargo may keep a
+   second hard link in its build tree. On Linux or macOS you can use the
+   following commands with a trusted build and a temporary directory
+   outside the project. Keep the printed path for step 3.
+
+   ```sh
+   set -eu
+   folder=$(mktemp -d)
+   folder=$(cd "$folder" && pwd -P)
+   install -m 700 target/release/rattle-tools "$folder/rattle-tools"
+   printf '%s\n' "$folder/rattle-tools"
+   ```
 2. Copy [the sample](https://github.com/denbezrukov/rattle-tools/tree/52bad1c61dd116e5495747aa7d7cf3c29437163a/fixtures/m1/a) to a temporary folder. Open that
    copy as your only folder. Use a local desktop window and leave Auto Save
    off. Review the folder before granting trust. In Restricted Mode you get
@@ -43,8 +56,12 @@ their existing handler. Coloring works without a server.
 
 The extension reads the machine's user setting only. It ignores project
 settings, does no executable search and never downloads a binary. Use an
-absolute path you control. The path and its resolved destination must be
-outside the project. This version expects `rattle-tools` 0.1.0, UTF-16
+absolute physical path outside the project with no symbolic links in any
+component and no other hard links to the executable. Spaces are fine.
+The extension checks the path at each launch. Keep control of the file
+and its parent directories so they cannot be replaced after the check.
+
+This version expects `rattle-tools` 0.1.0, UTF-16
 positions, full synchronization, definition and dot completion. If setup
 fails, check the Rattle Tools language status and the Output panel.
 
@@ -74,7 +91,8 @@ copies. The restricted profile keeps the trust system enabled.
 - `oneClientForBothLanguages` checks both opening orders, full changes,
   language exclusions, positions, diagnostics and the Dot suggestion.
 - `trustedExecutableOnly` checks the selected path, working directory,
-  arguments and refusal to start in Restricted Mode.
+  arguments and refusal to start in Restricted Mode. It also checks
+  indirect paths and hard links using empty files without launching them.
 - `changedProviderInvalidatesCompletion` holds a real completion until a
   provider edit reaches the server. It checks delivery of the old reply,
   rejection of the obsolete suggestion and replay of the dirty provider.

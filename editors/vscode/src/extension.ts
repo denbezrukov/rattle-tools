@@ -23,15 +23,31 @@ function inside(root: string, file: string) {
 }
 
 function executable(root: string) {
-  const value = userPath();
+  return installedExecutable(root, userPath());
+}
+
+/** @internal */
+export function installedExecutable(root: string, value: unknown) {
   if (typeof value !== "string" || !path.isAbsolute(value)) return;
   try {
-    const file = fs.realpathSync.native(value);
-    const folder = fs.realpathSync.native(root);
-    if (inside(root, value) || inside(folder, value) || inside(folder, file)) return;
-    if (!fs.statSync(file).isFile()) return;
-    fs.accessSync(file, fs.constants.X_OK);
-    return file;
+    // Launch only the exact path the user entered. Following an intermediate
+    // link can hand control to the project even if the final file is outside.
+    const bytes = Buffer.from(value);
+    if (bytes.toString() !== value ||
+        !fs.realpathSync.native(value, { encoding: "buffer" }).equals(bytes)) return;
+    if (inside(root, value) || inside(fs.realpathSync.native(root), value)) return;
+
+    // Different spellings can name the same folder on a case-insensitive disk.
+    const project = fs.statSync(root, { bigint: true });
+    for (let dir = path.dirname(value); ; dir = path.dirname(dir)) {
+      const parent = fs.lstatSync(dir, { bigint: true });
+      if (!parent.isDirectory() || (parent.dev === project.dev && parent.ino === project.ino)) return;
+      if (dir === path.dirname(dir)) break;
+    }
+    const file = fs.lstatSync(value);
+    if (!file.isFile() || file.nlink !== 1) return;
+    fs.accessSync(value, fs.constants.X_OK);
+    return value;
   } catch {
     return undefined;
   }
@@ -380,7 +396,9 @@ export function activate(context: v.ExtensionContext) {
         return;
       }
       const command = executable(folder.uri.fsPath);
-      if (!command) return setup("Set rattleTools.serverPath in User Settings to an absolute executable outside this project.");
+      if (!command) return setup(
+        "Set rattleTools.serverPath in User Settings to the absolute path of a private " +
+        "executable outside this project. Copy the file and avoid symbolic and hard links.");
       status.text = "Rattle Tools · starting";
       session = new Pair(folder, command, reports, () => {
         if (id === generation) void refresh(false, "The server stopped. Check rattleTools.serverPath and retry.");
