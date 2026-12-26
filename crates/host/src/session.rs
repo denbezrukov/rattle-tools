@@ -1,4 +1,6 @@
-use crate::{FileInput, InputError, MAX_INPUT_BYTES, PairFile, PairRoot, Snapshot, Unavailable};
+use crate::{
+    FileInput, InputError, MAX_INPUT_BYTES, PairFile, PairRoot, Snapshot, Stamp, Unavailable, Work,
+};
 use std::sync::Arc;
 
 /// Ordered, full-text notifications for one editor window.
@@ -22,16 +24,33 @@ pub enum Event {
 pub struct Session {
     root: PairRoot,
     current: Snapshot,
+    pending: bool,
 }
 
 impl Session {
     pub fn new(root: PairRoot) -> Self {
         let current = Snapshot::new(root.read());
-        Self { root, current }
+        Self {
+            root,
+            current,
+            pending: true,
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
         self.current.clone()
+    }
+
+    /// Compare the whole pair, even for requests about just one file.
+    pub fn is_current(&self, stamp: &Stamp) -> bool {
+        self.current.stamp() == stamp
+    }
+
+    /// The initial pair and each accepted revision need analysis. Take only the
+    /// latest snapshot when a background worker is available. Foreground
+    /// requests keep their own coordinates and never consume this flag.
+    pub fn take_background(&mut self) -> Option<Work> {
+        std::mem::take(&mut self.pending).then(|| self.work())
     }
 
     /// Apply a complete event or leave the session untouched on rejection.
@@ -71,6 +90,7 @@ impl Session {
             }
             Event::Refresh => self.refresh(&mut next)?,
         }
+        self.pending |= !self.is_current(next.stamp());
         self.current = next;
         Ok(self.snapshot())
     }
