@@ -4,14 +4,38 @@ use lsp_server::{Message, Notification};
 use rattle_tools_host::{
     self as host, LineIndex,
     PairFile::{self, Caller, Provider},
-    Snapshot, Unavailable,
+    Snapshot,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
-pub(super) struct Batch {
-    unavailable: Option<Unavailable>,
-    reports: Vec<Notification>,
+pub(super) struct Batch(Vec<Notification>);
+
+// Availability is known when the owner applies an event. A coalesced or
+// obsolete diagnostic job must neither hide a recovery nor rearm an alert.
+pub(super) fn check_provider(
+    ws: &Workspace,
+    warned: &mut bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let current = ws.session.snapshot();
+    let unavailable = current.input().provider().text().err();
+    if let Some(reason) = unavailable
+        && !*warned
+    {
+        let message = format!(
+            "{} is unavailable. {}. Restore this file to enable contract navigation.",
+            Provider.path(),
+            reason.message()
+        );
+        Message::Notification(Notification::new(
+            "window/showMessage".into(),
+            json!({"type":2,"message":message}),
+        ))
+        .write(out)?;
+    }
+    *warned = unavailable.is_some();
+    Ok(())
 }
 
 fn diagnostics(params: Value) -> Notification {
@@ -33,13 +57,9 @@ impl Batch {
         let files = [(Provider, ws.uri(Provider)), (Caller, ws.uri(Caller))];
         move |snapshot, _| {
             let input = snapshot.input();
-            let unavailable = input.provider().text().err();
             let mut reports = Vec::new();
             if files.iter().all(|(f, _)| snapshot.version(*f).is_none()) {
-                return Self {
-                    unavailable,
-                    reports,
-                };
+                return Self(reports);
             }
             let analysis = host::analyze(input, host::Limits::default());
             let data = data_support.then(|| {
@@ -59,30 +79,12 @@ impl Batch {
                     json!({"uri":uri,"version":version,"diagnostics":items}),
                 ));
             }
-            Self {
-                unavailable,
-                reports,
-            }
+            Self(reports)
         }
     }
 
-    pub fn send(self, out: &mut impl Write, warned: &mut bool) -> io::Result<()> {
-        if let Some(reason) = self.unavailable
-            && !*warned
-        {
-            let message = format!(
-                "{} is unavailable. {}. Restore this file to enable contract navigation.",
-                Provider.path(),
-                reason.message()
-            );
-            Message::Notification(Notification::new(
-                "window/showMessage".into(),
-                json!({"type":2,"message":message}),
-            ))
-            .write(out)?;
-        }
-        *warned = self.unavailable.is_some();
-        for report in self.reports {
+    pub fn send(self, out: &mut impl Write) -> io::Result<()> {
+        for report in self.0 {
             Message::Notification(report).write(out)?;
         }
         Ok(())

@@ -272,3 +272,35 @@ fn diagnostic_data_distinguishes_reused_versions() {
     }
     c.finish();
 }
+
+#[test]
+fn rapid_recovery_rearms_the_provider_warning() {
+    let pair = Pair::new();
+    fs::remove_file(pair.0.join(PROVIDER)).unwrap();
+    let mut c = Client::spawn();
+    c.start(&pair);
+    assert_eq!(next_notice(&mut c, "window/showMessage")["type"], 2);
+
+    // Every open makes the spec available. Closing it returns to a missing
+    // file. The owner sees both transitions even when reports are coalesced.
+    for _ in 0..20 {
+        c.open(&pair, PROVIDER, SPEC, 1);
+        c.close(&pair, PROVIDER);
+        c.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({
+                "changes":[{"uri":pair.uri(PROVIDER),"type":3}]
+            }),
+        );
+    }
+    let barrier = c.request(10, "test/flush", json!({}));
+    assert_eq!(barrier["error"]["code"], -32601);
+    let warnings = c
+        .notices
+        .iter()
+        .filter(|n| n["method"] == "window/showMessage")
+        .count();
+    assert_eq!(warnings, 20);
+    assert_eq!(jump(&mut c, &pair, 25), Value::Null);
+    c.finish();
+}

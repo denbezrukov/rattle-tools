@@ -117,6 +117,7 @@ fn serve<W: Write>(transport: Transport<W>, workers: Sender<Job>) -> io::Result<
             ready: true,
         } = &mut state
         {
+            diagnostics::check_provider(workspace, &mut dispatch.warned, &mut output)?;
             dispatch.background(workspace)?;
         }
     }
@@ -280,10 +281,7 @@ impl Dispatch {
             }
             Finished::Report(completed) => {
                 self.reports -= 1;
-                if let Ok(sent) = ws
-                    .session
-                    .publish(completed, |batch| batch.send(out, &mut self.warned))
-                {
+                if let Ok(sent) = ws.session.publish(completed, |batch| batch.send(out)) {
                     sent?;
                 }
             }
