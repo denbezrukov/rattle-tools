@@ -1,0 +1,33 @@
+Development grammar sources
+
+Rattle comes from https://github.com/IVRZ-da/tree-sitter-rattle
+at 3ca2061cbe8233fb4fdb7d830417c1709bb6400a. See LICENSE.rattle.
+The original NOTICE is reproduced below. Rattle Tools changed grammar.js,
+src/scanner.c and queries/injections.scm to capture only the AnTT interior
+and recover after a damaged byte literal. The separate tree-review.patch
+records the four new child nodes in the first upstream test. The changes
+are in the two patches shipped here. The highlight query is unchanged.
+
+Fork: tree-sitter-rattle
+Copyright (c) 2026 Johannes Lettner / ivory.green
+
+Upstream: tree-sitter-rust (https://github.com/tree-sitter/tree-sitter-rust)
+MIT, Copyright (c) 2017 Maxim Sokolov (authors: M. Sokolov, M. Brunsfeld, A. Qureshi)
+
+The Rattle language reference text and the AnTT tree-sitter grammar it ships
+(https://github.com/anthropics/rattle) are licensed Apache-2.0,
+Copyright 2026 Anthropic PBC. Only grammar ideas/structure were used; no
+Anthropic code was copied into this repository.
+
+This project is not affiliated with or endorsed by Anthropic PBC or tree-sitter.
+
+AnTT comes from https://github.com/anthropics/rattle
+at 3237c1496bb7566637d2bacf51c67d8c984d4e56. See LICENSE.antt and
+NOTICE.antt. The grammar, scanner, words table and highlight query come
+from antt/editors/tree-sitter and antt/tools/words. They are unchanged.
+The upstream index of third-party notices is at
+https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/NOTICE.md.
+
+Both parsers are generated locally with Tree-sitter CLI 0.27.3 at ABI 15.
+The Wasm files are development build outputs. No editor or server is
+included in either grammar.

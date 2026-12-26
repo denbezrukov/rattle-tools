@@ -1,0 +1,131 @@
+# Rattle Tools for Zed
+
+Use this development build with a private Zed profile and a disposable copy
+of `src/lib.rt` and `specs/Lib.antt`. It colors both languages and requests
+definitions, member suggestions and structural diagnostics from one local
+server. This version supports one explicit pair. It performs no proof
+checking, workspace discovery, formatting or automatic fixes.
+
+## Open the sample
+
+Use Python 3.11 or newer. The tested setup uses Linux x86-64,
+Zed 1.33.0 and Python 3.13.5. Build the matching `rattle-tools` 0.1.0
+server and the extension from the same revision, as described below.
+Keep the executable outside the package.
+Use a trusted local build or verify the archive before running its scripts.
+The checksums inside the package can detect accidental changes.
+
+From the package directory, supply an absolute path to the executable
+and a new directory in a private location outside any existing project.
+
+```sh
+python3 -I -B trial.py "/absolute/path/to/rattle-tools" "$HOME/rattle-zed-trial"
+```
+
+Disconnect the network for this trial. Check the two files in `pair`.
+Run the printed `zed --user-data-dir` command. Keep the folder in
+Restricted Mode to use only the grammars.
+Grant trust only to this copy if you want to start the server. Open
+`src/lib.rt` and `specs/Lib.antt` from the project panel.
+
+Use **Go to Definition** on `larger` on line 26 of the Rattle file. The
+declaration is on line 8 in AnTT. Delete both lines defining `larger`
+without saving. The caller should report two missing members. Undo to
+restore the target. For a suggestion, replace `specs.larger x y }` on
+line 26 with `specs.}`. With the caret after the dot, request completions.
+Accepting the current suggestion should insert just `larger`.
+
+**After changing either file, press Escape and request completions again.**
+Zed can still accept an obsolete item after a background change in the
+other file. With automatic completions off, a delayed item can even replace
+a new prefix. Keep automatic completion on. The menu reminder is only a
+label. Zed’s [extension API](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/wit/since_v0.6.0/extension.wit)
+has no hook to reject a visible item before insertion.
+
+## Use only the private profile
+
+A trusted Zed project can set its own executable, arguments and environment
+before or after the extension runs. Do not install this trial into your
+regular profile or use it to open other folders. The preparation step
+copies only the reviewed pair. It keeps both the server path and the
+expected root in the profile's extension work directory. Zed gets the
+command `lsp --pair` with no shell or server download. The profile keeps
+Auto Save off, excludes local Zed settings from scanning and gives mixed
+case `.core.antt` endings to Plain Text. Those exclusions by themselves
+cannot guarantee a trusted command in an arbitrary worktree.
+
+If the server fails to run, inspect the error in the status bar and
+check the absolute path and execute permission. If the dot test produces
+no item, check the selected server revision. Zed can silently accept a
+server that lacks completion support. Coloring still works. Restore the
+matching executable and run **Restart Language Server** from the command
+palette. Start with a fresh trial directory if you move the executable
+or the pair. Keep the server, settings and test tools outside the pair.
+Exit this Zed instance before removing the private trial directory.
+
+## Build offline
+
+Stage the tools and sources first, including locked Cargo dependencies
+for the root workspace and the separate `editors/zed/Cargo.toml` workspace.
+Use Rust 1.100.1 with the `wasm32-wasip2` standard library, rustfmt and
+Clippy. Keep the default Wasm component linker. The adapter is a component,
+while the two grammar modules use the core Wasm format.
+
+The grammar build uses Git, tar, a native C compiler, Node.js 24.22.3,
+Tree-sitter CLI 0.27.3 and WASI SDK 34.0 (Clang 23.1.0). Use trusted
+local Git repositories containing these revisions.
+
+| Grammar | Source | Revision |
+| --- | --- | --- |
+| Rattle | [IVRZ-da/tree-sitter-rattle](https://github.com/IVRZ-da/tree-sitter-rattle) | `3ca2061cbe8233fb4fdb7d830417c1709bb6400a` |
+| AnTT | [anthropics/rattle](https://github.com/anthropics/rattle) under `antt/editors/tree-sitter` | `3237c1496bb7566637d2bacf51c67d8c984d4e56` |
+
+Set `IVRZ_REPO`, `RATTLE_REPO` and `WASI_SDK_PATH` to absolute local
+directories. Export `WASI_SDK_PATH`. From the Rattle Tools repository root,
+run these commands with network access disabled.
+
+```sh
+set -eu
+out=$(mktemp -d "${TMPDIR:-/tmp}/rattle-zed.XXXXXXXX")
+out=$(cd "$out" && pwd -P)
+export CARGO_TARGET_DIR="$out/target"
+cargo build --offline --locked --release -p rattle-tools --bin rattle-tools
+cd editors/zed
+cargo test --locked --offline
+cargo fmt --all -- --check
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo build --locked --offline --release --target wasm32-wasip2
+sh grammars/build.sh "$IVRZ_REPO" "$RATTLE_REPO" "$out/grammars"
+python3 -I -B scripts/stage.py \
+    "$out/target/wasm32-wasip2/release/rattle_tools_zed.wasm" \
+    "$out/grammars" "$out/package"
+cd "$out/package"
+python3 -I -B trial.py "$out/target/release/rattle-tools" "$out/trial"
+```
+
+The manifest pins describe the sources. The ordinary development installer
+would miss the local patches. Use the staged package, which contains both
+grammars, their notices, the queries and one adapter built with
+`zed_extension_api` 0.7.0. Zed registers Rattle Tools 0.1.0 and maps
+Rattle to `rattle` and AnTT to `antt` in a single server session.
+
+## Verify the boundaries
+
+The grammar script generates both parsers at ABI 15 and runs both upstream
+test suites. The Rattle patch exposes an inner node for the AnTT layer,
+including whitespace. The separate tree patch adds only the four inner
+nodes expected by the first upstream test. See `grammars/NOTICE` for
+origins and licenses. The script runs `tests/regions.py` against the LF
+sample and eight more cases. It checks the byte intervals [358, 427)
+and [722, 751) and rejects both whole blocks.
+
+For the desktop checks, follow the [editor runbook](https://github.com/denbezrukov/rattle-tools/blob/52bad1c61dd116e5495747aa7d7cf3c29437163a/docs/testing/m1-editors.md).
+Use a new private trial for each test. To use the test relay,
+prepare it outside the pair, pass its absolute path to `trial.py` and set
+its private configuration’s workspace to the new `pair` directory before
+starting Zed. Keep raw protocol captures private. Zed may end the relay
+before it records `exit`. Report incomplete sessions separately.
+
+The Linux trial leaves standard profile installation, rejection of
+stale suggestions, missing capability alerts and macOS arm64 qualification
+open. This package is for local evaluation only.

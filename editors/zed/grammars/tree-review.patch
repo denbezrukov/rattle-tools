@@ -1,0 +1,23 @@
+--- a/test/corpus/rattle.txt
++++ b/test/corpus/rattle.txt
+@@ -24,16 +24,16 @@
+     (primitive_type)
+     (clause_list
+       (contract_clause
+-        (antt_block))
++        (antt_block (antt_content)))
+       (contract_clause
+-        (antt_block))
++        (antt_block (antt_content)))
+       (contract_clause
+         (identifier)
+-        (antt_block)))
++        (antt_block (antt_content))))
+     (block
+       (expression_statement
+         (prove_expression
+-          (antt_block)))
++          (antt_block (antt_content))))
+       (let_declaration
+         (identifier)
+         (reference_expression

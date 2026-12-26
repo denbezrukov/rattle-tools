@@ -1,0 +1,5 @@
+name = "Rattle"
+grammar = "rattle"
+path_suffixes = ["rt"]
+line_comments = ["// "]
+block_comment = ["/* ", " */"]
