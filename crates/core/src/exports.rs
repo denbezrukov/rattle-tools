@@ -143,10 +143,15 @@ pub fn index_spec(text: &str, limits: Limits) -> SpecIndex {
         {
             return;
         }
+        // A dot can introduce a longer path. A rejected character or
+        // malformed numeral touching a name also makes its end unreliable.
         if !is_name(name)
-            || tail
-                .first()
-                .is_some_and(|p| p.text == "." && p.span.start() == name.span.end())
+            || tail.first().is_some_and(|p| {
+                p.span.start() == name.span.end()
+                    && (matches!(p.text, "." | "@" | "»")
+                        || p.kind == TokenKind::Unknown
+                        || (p.kind == TokenKind::Damaged && p.text.starts_with('«')))
+            })
         {
             return index.reject(Cause::InvalidDeclaration, name.span);
         }
@@ -226,7 +231,7 @@ fn valid_atom(atom: &str) -> bool {
         return true;
     }
     let word = unescape(atom);
-    if matches!(word, "" | "_" | "deriving") || word.starts_with('?') {
+    if word == atom || matches!(word, "" | "_" | "deriving") || word.starts_with('?') {
         return false;
     }
     // A leading ordinary letter lets escaped keywords, numerals and

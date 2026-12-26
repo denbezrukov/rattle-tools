@@ -12,6 +12,16 @@ pub(super) struct Part<'a> {
 }
 
 impl Part<'_> {
+    // A byte literal ends before an escape. In the other direction the
+    // initial 'b' would touch the escape, making the entire segment invalid.
+    fn joins_escape(self, right: Self) -> bool {
+        self.span.end() == right.span.start()
+            && self.name_piece()
+            && (right.kind == TokenKind::EscapedName
+                || (self.text.ends_with('»')
+                    && (right.name_piece() || right.kind == TokenKind::Byte)))
+    }
+
     fn name_piece(self) -> bool {
         matches!(
             self.kind,
@@ -59,10 +69,7 @@ impl<'a> Declaration<'a> {
         // entire touching run for validation, even in a malformed name
         // such as `pub«x»`. Trivia and dots always end the segment.
         if let Some(left) = self.parts.last_mut()
-            && left.span.end() == part.span.start()
-            && (part.kind == TokenKind::EscapedName || left.text.ends_with('»'))
-            && left.name_piece()
-            && part.name_piece()
+            && left.joins_escape(part)
         {
             let start = left.span.start() as usize;
             let end = part.span.end() as usize;

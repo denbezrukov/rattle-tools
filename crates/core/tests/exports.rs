@@ -680,3 +680,62 @@ fn spelling_alone_does_not_make_a_name() {
         }
     }
 }
+
+#[test]
+fn an_escape_cannot_end_just_before_a_byte_literal() {
+    for byte in ["b'x'", "b' '", "b'}'", "b'\\x61'", "b'\\n'"] {
+        let term = format!("a◌«b»{byte}");
+        let text = format!("pub before : T\npub f : {term}\npub after : T\n");
+        let table = index(&text);
+        assert_eq!(names(&text, &table), ["before", "after"]);
+        assert!(!table.is_complete() && !table.diagnostics().is_empty());
+        let text = format!("pub f : T\nf x = {term}\n");
+        let table = index(&text);
+        assert_eq!(names(&text, &table), ["f"]);
+        assert_eq!(table.exports()[0].equations.len(), 1);
+        assert_eq!(table.diagnostics()[0].code, "syntax.equation");
+    }
+    for term in [
+        "a◌«b» b'x'",
+        "b'x'«b»",
+        "a◌«b»{- gap -}b'x'",
+        "{!a◌«b»!}",
+        "a◌«b»--end",
+    ] {
+        let text = format!("pub f : {term}\n");
+        let table = index(&text);
+        assert!(
+            table.is_complete() && table.diagnostics().is_empty(),
+            "{text} {table:?}"
+        );
+        assert_eq!(names(&text, &table), ["f"]);
+    }
+}
+
+#[test]
+fn a_damaged_suffix_cannot_attach_a_shorter_equation() {
+    for name in ["f", "a◌«b»", "◌«in»", "«a»◌x"] {
+        for suffix in [
+            "@", "@1", "»", "\u{200b}", "\u{5d0}", "b'x'", "0x", "0X11", "1_",
+        ] {
+            if !name.ends_with('»') && suffix.starts_with(['b', '0', '1']) {
+                // In a plain name this can be part of a longer legal word.
+                continue;
+            }
+            let text = format!("pub {name} : T\n{name}{suffix} x = x\n");
+            let table = index(&text);
+            assert_eq!(names(&text, &table), [name]);
+            assert!(table.exports()[0].equations.is_empty(), "{text} {table:?}");
+            assert!(!table.diagnostics().is_empty(), "{text}");
+        }
+        for arg in [" b'x'", "{- gap -}b'\\n'", "(x)"] {
+            let text = format!("pub {name} : T\n{name}{arg} = x\n");
+            let table = index(&text);
+            assert!(
+                table.is_complete() && table.diagnostics().is_empty(),
+                "{text} {table:?}"
+            );
+            assert_eq!(table.exports()[0].equations.len(), 1);
+        }
+    }
+}
