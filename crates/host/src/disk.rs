@@ -1,6 +1,6 @@
 //! All project reads go through fixed, descriptor-relative names.
 
-use crate::Unavailable;
+use crate::{PairFile, Unavailable};
 use std::{fs::File, io, path::Path};
 
 type Source = Result<String, Unavailable>;
@@ -19,12 +19,17 @@ pub(super) fn read(_: &File) -> [Source; 2] {
 }
 
 #[cfg(unix)]
-pub(super) use unix::{open, read};
+pub(super) use unix::{open, read, read_one};
+
+#[cfg(not(unix))]
+pub(super) fn read_one(_: &File, _: PairFile) -> Source {
+    Err(Unavailable::Io)
+}
 
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::{MAX_INPUT_BYTES, PairFile};
+    use crate::MAX_INPUT_BYTES;
     use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, Stat};
     use std::{io::Read, path::PathBuf};
 
@@ -160,6 +165,10 @@ mod unix {
             bytes.truncate(used);
             String::from_utf8(bytes).map_err(|_| Unavailable::InvalidUtf8)
         }
+    }
+
+    pub(crate) fn read_one(root: &File, file: PairFile) -> Source {
+        Selected::select(root, file)?.load()
     }
 
     pub(crate) fn read(root: &File) -> [Source; 2] {
