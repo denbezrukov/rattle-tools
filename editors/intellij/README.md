@@ -28,11 +28,14 @@ printf 'Project folder  %s/pair\nServer path     %s/rattle-tools\n' "$trial" "$t
 ```
 
 Check for a clean result. Use a private, installed copy of the binary.
-Cargo can leave hard links in its build tree. The setting requires an
-absolute path with no arguments, no dot segments and a regular executable
-with a single link, outside the project. Keep the executable and its
-parent directories under your control. The plugin does no PATH lookup,
-shell expansion or download. No project setting selects a command.
+Cargo can leave hard links in its build tree. The setting requires a
+literal absolute path to a regular executable with a single link outside
+the project. Use no arguments or dot segments. Interior spaces are fine.
+Avoid trailing spaces, a final slash, backslashes and control characters.
+IDEA can change a program name containing these characters. Keep the
+executable and its parent directories under your control. The plugin does
+no PATH lookup, shell expansion or download. No project setting selects
+a command.
 
 ## Build and start the sandbox
 
@@ -113,6 +116,14 @@ attempt to accept an already displayed completion after either document
 changes. Check every edit including temporary prefix deletions. The
 plugin checks individual lookup items and the current connection. IDEA
 owns the popup, insertion and diagnostics display.
+
+IDEA 261 prepares each full open by
+[asking for the language ID](https://github.com/JetBrains/intellij-community/blob/456919a9624bae72ac12efafc35d2b916cb0c5c5/platform/lsp-impl/src/impl/DefaultLspDocumentAdapter.kt#L64-L75)
+under a write lock. The adapter uses that point to record the current
+document before any response arrives. It waits for the unversioned
+close of any previous open and a current provider report before
+accepting the paired caller diagnostics. Recheck that ordering on
+other builds and after rapid close and reopen with a reused version.
 
 Check the saved bytes before and after closing the last provider tab.
 IDEA can keep an unsaved document after its tab closes and replay it on

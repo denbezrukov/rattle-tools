@@ -81,11 +81,14 @@ internal class PairSession(private val project: Project) : Disposable {
     @Volatile private var child: Process? = null
     @Volatile private var root: Path? = null
     val revision = AtomicLong()
+    private val tabs = Member.entries.associateWith { AtomicLong() }
+
+    fun tab(file: Member) = tabs.getValue(file).get()
 
     init {
         EditorFactory.getInstance().eventMulticaster.addDocumentListener(object : DocumentListener {
             override fun beforeDocumentChange(event: DocumentEvent) {
-                FileDocumentManager.getInstance().getFile(event.document)?.let(::changed)
+                FileDocumentManager.getInstance().getFile(event.document)?.let { changed(it) }
             }
         }, this)
         val connection = project.messageBus.connect(this)
@@ -101,16 +104,31 @@ internal class PairSession(private val project: Project) : Disposable {
         })
         connection.subscribe(FileEditorManagerListener.Before.FILE_EDITOR_MANAGER,
             object : FileEditorManagerListener.Before {
-                override fun beforeFileOpened(source: FileEditorManager, file: VirtualFile) = changed(file)
+                override fun beforeFileOpened(source: FileEditorManager, file: VirtualFile) = changed(file, opening = true)
                 override fun beforeFileClosed(source: FileEditorManager, file: VirtualFile) = changed(file)
             })
+        connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+            override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
+                val dir = root ?: return
+                if (project.isDisposed || !file.isInLocalFileSystem || !Member.candidate(file.name)) return
+                val member = Member.at(dir, Path.of(file.path)) ?: return
+                // IDEA keeps a shared or dirty buffer on the same connection.
+                if (source.isFileOpen(file)) return
+                val files = FileDocumentManager.getInstance()
+                if (files.getCachedDocument(file)?.let(files::isDocumentUnsaved) == true) return
+                for (client in LspClientManager.getInstance(project).getClients(PairProvider::class.java)) {
+                    (client.descriptor as? PairDescriptor)?.closing(member)
+                }
+            }
+        })
     }
 
-    private fun changed(file: VirtualFile) {
+    private fun changed(file: VirtualFile, opening: Boolean = false) {
         val dir = root ?: return
-        if (file.isInLocalFileSystem && Member.candidate(file.name) && Member.at(dir, Path.of(file.path)) != null) {
-            revision.incrementAndGet()
-        }
+        if (!file.isInLocalFileSystem || !Member.candidate(file.name)) return
+        val member = Member.at(dir, Path.of(file.path)) ?: return
+        revision.incrementAndGet()
+        if (opening) tabs.getValue(member).incrementAndGet()
     }
 
     fun runningAt(directory: Path) = directory == root && child?.isAlive == true
@@ -163,7 +181,19 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
         null -> false
     }
 
-    override fun getLanguageId(file: VirtualFile) = member(file)?.language ?: super.getLanguageId(file)
+    override fun getLanguageId(file: VirtualFile): String {
+        val member = member(file) ?: return super.getLanguageId(file)
+        // IDEA 261's native adapter asks for the language ID in the write
+        // action that builds didOpen, before a response can reach us.
+        if (selection != null && !project.isDisposed && ApplicationManager.getApplication().isWriteAccessAllowed) {
+            FileDocumentManager.getInstance().getCachedDocument(file)?.let {
+                reports.opening(member, it, project.session().tab(member))
+            }
+        }
+        return member.language
+    }
+
+    fun closing(member: Member) = reports.closing(member)
 
     override fun startServerProcess(): BaseProcessHandler<*> =
         project.session().launch(directory) {
@@ -182,7 +212,7 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
             if (!project.isDisposed) project.session().warn(SETUP)
             throw ExecutionException(SETUP)
         }
-        return GeneralCommandLine(command).withWorkDirectory(directory.toFile())
+        return GeneralCommandLine(command).withWorkingDirectory(directory)
     }
 
     private fun client(): LspClient? {
@@ -229,7 +259,9 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
             }
         })
 
-    private fun ready() = accepted && client()?.let { reports.ready(buffer(it, Member.PROVIDER)) } == true
+    private fun ready() = accepted && client()?.let {
+        reports.ready(buffer(it, Member.CALLER), buffer(it, Member.PROVIDER))
+    } == true
 
     override val lspCustomization = object : LspCustomization() {
         private val navigation = LspGoToDefinitionSupport()
@@ -253,7 +285,7 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
             if (revision != project.session().revision.get()) return false
             if (!caller.matches(buffer(active, Member.CALLER))) return false
             val now = buffer(active, Member.PROVIDER)
-            return (provider?.matches(now) ?: (now == null)) && reports.ready(now)
+            return (provider?.matches(now) ?: (now == null)) && reports.ready(caller, now)
         }
     }
 
@@ -266,7 +298,7 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
             val revision = project.session().revision.get()
             val caller = buffer(active, Member.CALLER) ?: return false
             val provider = buffer(active, Member.PROVIDER)
-            if (!reports.ready(provider)) return false
+            if (!reports.ready(caller, provider)) return false
             requests[parameters] = Request(revision, caller, provider)
             return true
         }

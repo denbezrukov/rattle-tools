@@ -37,20 +37,27 @@ internal enum class Member(val relative: String, val language: String) {
     }
 }
 
+// IDEA trims the executable and converts backslashes even on Unix. Check
+// again after resolving directories so the host runs the file we checked.
+private fun literalPath(value: String) =
+    !value.endsWith(' ') && value.none { it == '\\' || it.isISOControl() }
+
 // The IDE setting is the only source of a command. Require a private, installed
 // executable even when the project and the configured directory have aliases.
 internal fun serverCommand(root: Path, setting: String, trusted: Boolean): List<String>? {
-    if (!trusted || !root.isAbsolute || setting.any { it.isISOControl() }) return null
+    if (!trusted || !root.isAbsolute || setting.endsWith('/') || !literalPath(setting)) return null
     return try {
         val file = Path.of(setting)
         if (!file.isAbsolute || file != file.normalize() || file.startsWith(root)) return null
         if (!Files.isDirectory(root, NOFOLLOW_LINKS) || !Files.isRegularFile(file, NOFOLLOW_LINKS)) return null
         val binary = file.toRealPath()
+        val path = binary.toString()
+        if (!literalPath(path) || Path.of(path) != binary) return null
         val project = root.toRealPath()
         if (binary.startsWith(project) || !Files.isExecutable(binary)) return null
         if (generateSequence(file.parent) { it.parent }.any { Files.isSameFile(it, project) }) return null
         if (Files.getAttribute(binary, "unix:nlink", NOFOLLOW_LINKS) != 1) return null
-        listOf(binary.toString(), "lsp", "--pair")
+        listOf(path, "lsp", "--pair")
     } catch (_: IOException) {
         null
     } catch (_: IllegalArgumentException) {
@@ -83,24 +90,35 @@ internal class Buffer<D : Any>(val document: D, val version: Int) {
 // caller in each batch, even when both lists are empty. A caller-only report
 // during restart must not clear errors while a dirty provider awaits replay.
 internal class Reports<D : Any> {
-    // A replacement Document can start at exactly the old version. Associate
-    // each stream with one Document until the server confirms didClose.
+    // An open may be replaced before even its first report. Only retain the
+    // newest document. Each older open still owes one unversioned close.
     private class Stream<D : Any> {
-        var open = false
-            private set
         private var document: D? = null
+        private var tab = 0L
+        private var pendingCloses = 0L
+        val open get() = document != null || pendingCloses != 0L
 
-        fun accept(version: Int?, current: Buffer<D>?): Boolean {
-            if (version == null) {
-                open = false
+        fun opening(next: D, nextTab: Long) {
+            if (document === next && tab == nextTab) return
+            closing()
+            document = next
+            tab = nextTab
+        }
+
+        fun closing() {
+            if (document != null) {
+                pendingCloses++
                 document = null
-                return current == null
             }
-            if (!open) {
-                open = true
-                document = current?.document
-            }
-            return current != null && document === current.document && version == current.version
+        }
+
+        fun current(buffer: Buffer<D>?) =
+            pendingCloses == 0L && buffer != null && document === buffer.document
+
+        fun accept(version: Int?, buffer: Buffer<D>?): Boolean {
+            if (version != null) return current(buffer) && version == buffer?.version
+            if (pendingCloses > 0) pendingCloses-- else document = null
+            return !open && buffer == null
         }
     }
 
@@ -110,7 +128,24 @@ internal class Reports<D : Any> {
     private var preceding: Buffer<D>? = null
 
     @Synchronized
-    fun ready(provider: Buffer<D>?) = if (provider == null) !providers.open else provider.matches(acknowledged)
+    fun opening(file: Member, document: D, tab: Long) {
+        (if (file == Member.PROVIDER) providers else callers).opening(document, tab)
+    }
+
+    @Synchronized
+    fun closing(file: Member) {
+        if (file == Member.PROVIDER) {
+            providers.closing()
+            acknowledged = null
+            preceding = null
+        } else callers.closing()
+    }
+
+    @Synchronized
+    fun ready(caller: Buffer<D>?, provider: Buffer<D>?): Boolean {
+        if (!callers.current(caller)) return false
+        return if (provider == null) !providers.open else providers.current(provider) && provider.matches(acknowledged)
+    }
 
     @Synchronized
     fun accept(file: Member, version: Int?, caller: Buffer<D>?, provider: Buffer<D>?): Boolean {
@@ -124,6 +159,6 @@ internal class Reports<D : Any> {
         }
         if (!callers.accept(version, caller)) return false
         if (version == null) return true
-        return if (provider == null) !providers.open else provider.matches(previous)
+        return if (provider == null) !providers.open else providers.current(provider) && provider.matches(previous)
     }
 }

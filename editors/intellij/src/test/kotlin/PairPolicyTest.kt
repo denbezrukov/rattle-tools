@@ -49,6 +49,24 @@ class PairPolicyTest {
         }
     }
 
+    @Test fun onlyAcceptPathsThatSurviveIdeaCommandPreparation() {
+        val root = folder.newFolder("pair").toPath()
+        val normal = executable(root.resolveSibling("private tool"))
+        val spaced = executable(root.resolveSibling("private tool "))
+        val withSlash = executable(Files.createDirectory(root.resolveSibling("tools")).resolve("server"))
+        val withBackslash = executable(root.resolveSibling("tools\\server"))
+        val indirect = executable(Files.createDirectory(root.resolveSibling("my\\tools")).resolve("server"))
+        val alias = Files.createSymbolicLink(root.resolveSibling("alias"), indirect.parent)
+
+        for (file in listOf(normal, withSlash)) {
+            assertEquals(file.toRealPath().toString(), serverCommand(root, file.toString(), true)?.first())
+        }
+        assertNull(serverCommand(root, "$normal/", true))
+        for (file in listOf(spaced, withBackslash, alias.resolve("server"))) {
+            assertNull(file.toString(), serverCommand(root, file.toString(), true))
+        }
+    }
+
     @Test fun refuseProjectExecutablesAndAliases() {
         val root = folder.newFolder("pair").toPath()
         val inside = executable(root.resolve("tool"))
@@ -103,32 +121,36 @@ class PairPolicyTest {
         val gate = Reports<Any>()
         val caller = Buffer(Any(), 5)
         val provider = Buffer(Any(), 7)
+        gate.opening(Member.CALLER, caller.document, 0)
+        gate.opening(Member.PROVIDER, provider.document, 0)
         fun push(file: Member, version: Int?) = gate.accept(file, version, caller, provider)
-        assertFalse(gate.ready(provider))
+        assertFalse(gate.ready(caller, provider))
         assertFalse(push(Member.CALLER, 5))
         assertFalse(push(Member.PROVIDER, 6))
         assertFalse(push(Member.CALLER, 5))
         assertTrue(push(Member.PROVIDER, 7))
         assertTrue(push(Member.CALLER, 5))
-        assertTrue(gate.ready(provider))
+        assertTrue(gate.ready(caller, provider))
         assertFalse(push(Member.CALLER, 5)) // cannot reuse the previous batch
         assertTrue(push(Member.PROVIDER, 7))
         assertFalse(push(Member.CALLER, 4))
         assertFalse(push(Member.CALLER, null))
-        assertFalse(gate.ready(Buffer(provider.document, 8)))
-        assertFalse(gate.ready(Buffer(Any(), 7)))
-        assertFalse(Reports<Any>().ready(provider))
+        assertFalse(gate.ready(caller, Buffer(provider.document, 8)))
+        assertFalse(gate.ready(caller, Buffer(Any(), 7)))
+        assertFalse(Reports<Any>().ready(caller, provider))
     }
 
     @Test fun callerOnlyAndCloseUseDisk() {
         val gate = Reports<Any>()
         val caller = Buffer(Any(), 1)
         val provider = Buffer(Any(), 2)
-        assertTrue(gate.ready(null))
+        gate.opening(Member.CALLER, caller.document, 0)
+        assertTrue(gate.ready(caller, null))
         assertTrue(gate.accept(Member.CALLER, 1, caller, null))
+        gate.opening(Member.PROVIDER, provider.document, 0)
         assertTrue(gate.accept(Member.PROVIDER, 2, caller, provider))
         assertTrue(gate.accept(Member.PROVIDER, null, caller, null))
-        assertFalse(gate.ready(provider))
+        assertFalse(gate.ready(caller, provider))
         assertTrue(gate.accept(Member.CALLER, 1, caller, null))
         assertTrue(gate.accept(Member.CALLER, null, null, null))
     }
@@ -138,14 +160,16 @@ class PairPolicyTest {
         val provider = Buffer(Any(), 7)
         for (closedBeforeReport in listOf(false, true)) {
             val gate = Reports<Any>()
+            gate.opening(Member.CALLER, caller.document, 0)
+            gate.opening(Member.PROVIDER, provider.document, 0)
             assertTrue(gate.accept(Member.PROVIDER, 6, caller, Buffer(provider.document, 6)))
             assertTrue(gate.accept(Member.CALLER, 5, caller, Buffer(provider.document, 6)))
             val current = if (closedBeforeReport) null else provider
             assertEquals(!closedBeforeReport, gate.accept(Member.PROVIDER, 7, caller, current))
-            assertFalse(gate.ready(null))
+            assertFalse(gate.ready(caller, null))
             assertFalse(gate.accept(Member.CALLER, 5, caller, null))
             assertTrue(gate.accept(Member.PROVIDER, null, caller, null))
-            assertTrue(gate.ready(null))
+            assertTrue(gate.ready(caller, null))
             assertTrue(gate.accept(Member.CALLER, 5, caller, null))
         }
     }
@@ -169,6 +193,8 @@ class PairPolicyTest {
             val caller = Buffer(Any(), 0)
             val provider = Buffer(Any(), 0)
             val gate = Reports<Any>()
+            gate.opening(Member.CALLER, caller.document, 0)
+            gate.opening(Member.PROVIDER, provider.document, 0)
             assertTrue(gate.accept(Member.PROVIDER, 0, caller, provider))
             assertTrue(gate.accept(Member.CALLER, 0, caller, provider))
             val nextCaller = if (role == Member.CALLER) Buffer(Any(), 0) else caller
@@ -179,11 +205,80 @@ class PairPolicyTest {
             // holds a different document with the same version.
             assertEquals(role != Member.PROVIDER, report(Member.PROVIDER))
             assertFalse(report(Member.CALLER))
-            assertEquals(role != Member.PROVIDER, gate.ready(nextProvider))
+            assertFalse(gate.ready(nextCaller, nextProvider))
             assertFalse(gate.accept(role, null, nextCaller, nextProvider))
+            gate.opening(role, if (role == Member.CALLER) nextCaller.document else nextProvider.document, 0)
             assertTrue(report(Member.PROVIDER))
             assertTrue(report(Member.CALLER))
-            assertTrue(gate.ready(nextProvider))
+            assertTrue(gate.ready(nextCaller, nextProvider))
         }
+    }
+
+    @Test fun delayedFirstReportCannotIdentifyAnOpen() {
+        for (role in Member.entries) for (sameDocument in listOf(false, true)) {
+            val caller = Buffer(Any(), 1)
+            val provider = Buffer(Any(), 1)
+            val gate = Reports<Any>()
+            gate.opening(Member.CALLER, caller.document, 0)
+            gate.opening(Member.PROVIDER, provider.document, 0)
+            gate.closing(role)
+            val next = if (sameDocument) {
+                if (role == Member.CALLER) caller else provider
+            } else Buffer(Any(), 1)
+            val c = if (role == Member.CALLER) next else caller
+            val p = if (role == Member.PROVIDER) next else provider
+            gate.opening(role, next.document, 0)
+            assertFalse(gate.ready(c, p))
+            assertEquals(role != Member.PROVIDER, gate.accept(Member.PROVIDER, 1, c, p))
+            assertFalse(gate.accept(Member.CALLER, 1, c, p))
+            assertFalse(gate.accept(role, null, c, p))
+            assertTrue(gate.accept(Member.PROVIDER, 1, c, p))
+            assertTrue(gate.accept(Member.CALLER, 1, c, p))
+            assertTrue(gate.ready(c, p))
+        }
+    }
+
+    @Test fun waitForEachPreviousClose() {
+        val gate = Reports<Any>()
+        val caller = Buffer(Any(), 4)
+        val provider = Buffer(Any(), 1)
+        gate.opening(Member.CALLER, caller.document, 0)
+        repeat(100) {
+            gate.opening(Member.PROVIDER, provider.document, 0)
+            gate.opening(Member.PROVIDER, provider.document, 0)
+            gate.closing(Member.PROVIDER)
+            gate.closing(Member.PROVIDER)
+        }
+        gate.opening(Member.PROVIDER, provider.document, 0)
+        repeat(100) {
+            assertFalse(gate.accept(Member.PROVIDER, 1, caller, provider))
+            assertFalse(gate.accept(Member.CALLER, 4, caller, provider))
+            assertFalse(gate.accept(Member.PROVIDER, null, caller, provider))
+        }
+        assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
+        assertTrue(gate.accept(Member.CALLER, 4, caller, provider))
+        assertTrue(gate.ready(caller, provider))
+    }
+
+    @Test fun hiddenDropThenReopenOfTheSameDocument() {
+        val gate = Reports<Any>()
+        val caller = Buffer(Any(), 4)
+        val provider = Buffer(Any(), 1)
+        gate.opening(Member.CALLER, caller.document, 0)
+        gate.opening(Member.PROVIDER, provider.document, 0)
+        assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
+        assertTrue(gate.accept(Member.CALLER, 4, caller, provider))
+        assertTrue(gate.ready(caller, provider))
+        // A dirty tab can disappear without closing the server overlay.
+        // On drop IDEA can later send didClose and prepare a new didOpen
+        // before the close reaches us, with no second tab-close event.
+        gate.opening(Member.PROVIDER, provider.document, 1)
+        gate.opening(Member.PROVIDER, provider.document, 1)
+        assertFalse(gate.ready(caller, provider))
+        assertFalse(gate.accept(Member.PROVIDER, null, caller, provider))
+        assertFalse(gate.accept(Member.CALLER, 4, caller, provider))
+        assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
+        assertTrue(gate.accept(Member.CALLER, 4, caller, provider))
+        assertTrue(gate.ready(caller, provider))
     }
 }
