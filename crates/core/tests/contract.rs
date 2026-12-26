@@ -364,3 +364,100 @@ fn a_truncated_provider_cannot_prove_absence() {
         jump(&provider, 124, 125)
     );
 }
+
+#[test]
+fn damaged_operator_does_not_prove_a_member_missing() {
+    let mut dot = CALLER.to_owned();
+    dot.drain(740..751);
+    for name in ["larg◌◌er", "◌", "a◌◌b", "◌◌", "x◌◌", "◌«in»◌◌"] {
+        let spec = SPEC.replacen("larger", name, 1);
+        let invalid = run(CALLER, &spec);
+        assert!(!invalid.coverage().is_complete(), "{name}");
+        for pos in [376, 740] {
+            assert_eq!(invalid.definition(at(pos)).value, Lookup::Unknown, "{name}");
+        }
+        assert!(
+            !invalid
+                .diagnostics()
+                .iter()
+                .any(|d| d.diagnostic.code == "spec.missingMember")
+        );
+        assert!(suggestions(&run(&dot, &spec), 740).is_empty());
+    }
+    let restored = run(CALLER, SPEC);
+    assert_eq!(restored.definition(at(740)).value, jump(SPEC, 161, 167));
+}
+
+#[test]
+fn competing_operators_do_not_choose_a_spelling() {
+    for (a, b) in [
+        ("a◌b", "a◌«b»"),
+        ("◌in◌", "◌«in»◌"),
+        ("a◌b", "«a»◌«b»"),
+        ("β◌0", "«β»◌«0»"),
+    ] {
+        for (one, two) in [(a, b), (b, a)] {
+            let spec = format!("pub {one} : T\npub {two} : U\n");
+            let caller = format!("fn f() requires {{ specs.{one} specs.{two} specs. }} {{}}");
+            let analysis = run(&caller, &spec);
+            let mut points = caller.match_indices("specs.").map(|(i, _)| (i + 6) as u32);
+            for pos in points.by_ref().take(2) {
+                assert_eq!(
+                    analysis.definition(at(pos)).value,
+                    Lookup::Ambiguous,
+                    "{spec}"
+                );
+            }
+            assert!(suggestions(&analysis, points.next().unwrap()).is_empty());
+            assert_eq!(
+                analysis
+                    .diagnostics()
+                    .iter()
+                    .filter(|d| d.diagnostic.code == "spec.ambiguousMember")
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn operator_suggestions_round_trip_to_the_entire_header() {
+    let dot = "fn f() ensures { specs.} {}";
+    let pos = dot.find('.').unwrap() + 1;
+    for name in [
+        "◌+◌",
+        "«a»◌b",
+        "◌«in»◌",
+        "β◌«0»",
+        "«then»◌«else»",
+        "«[»◌«]»",
+        "a◌«b»◌c",
+    ] {
+        let spec = format!("pub {name} : T\n{name} x = x\n");
+        let answer = run(dot, &spec).complete(at(pos as u32));
+        assert_eq!(answer.value.len(), 1, "{name}");
+        let choice = &answer.value[0];
+        assert_eq!(choice.replacement, Span::checked(dot, pos, pos).unwrap());
+        assert_eq!(choice.name, name);
+        let mut caller = dot.to_owned();
+        caller.insert_str(pos, &choice.name);
+        let after = run(&caller, &spec);
+        assert!(after.diagnostics().is_empty(), "{name}");
+        for (i, _) in name.char_indices() {
+            let at_name = at((pos + i) as u32);
+            assert_eq!(
+                after.definition(at_name).value,
+                jump(&spec, 4, 4 + name.len())
+            );
+            assert_eq!(
+                after.complete(at_name).value[0].replacement,
+                Span::checked(&caller, pos, pos + name.len()).unwrap()
+            );
+        }
+        assert_eq!(
+            after.definition(at((pos + name.len()) as u32)).value,
+            Lookup::NoSite
+        );
+    }
+}
