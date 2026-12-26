@@ -1,0 +1,145 @@
+--- a/grammar.js
++++ b/grammar.js
+@@ -81,7 +81,7 @@
+     $._block_comment_content,
+     $._line_doc_content,
+     $._error_sentinel,
+-    $.antt_block,
++    $.antt_content,
+     $.prove_bang,
+     $.pin_modifier,
+     $.logic_modifier,
+@@ -523,6 +523,9 @@
+       'final',
+       $.extern_modifier,
+     )),
++
++    // Keep the delimiters in the host tree, outside the injected text.
++    antt_block: $ => seq('{', optional($.antt_content), '}'),
+
+     clause_list: $ => repeat1($.contract_clause),
+
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -15,7 +15,7 @@
+     BLOCK_COMMENT_CONTENT,
+     LINE_DOC_CONTENT,
+     ERROR_SENTINEL,
+-    ANTT_BLOCK,
++    ANTT_CONTENT,
+     PROVE_BANG,
+     PIN_MODIFIER,
+     LOGIC_MODIFIER,
+@@ -419,6 +419,13 @@
+         *mode = ANTT_WORD;
+         return false;
+     }
++    // Match the ordinary dotted-name path when the speculative byte
++    // consumed the dot. The following b cannot start a byte literal here.
++    if (b2 == '.' && lexer->lookahead == 'b') {
++        advance(lexer);
++        *mode = ANTT_WORD;
++        return false;
++    }
+     if (b2 == ' ' || b2 == '\n' || b2 == '(' || b2 == ')' || b2 == '.' ||
+         b2 == ';' || b2 == ',' || b2 == '@') {
+         *mode = ANTT_GAP;
+@@ -431,7 +438,7 @@
+ /// Tries the AnTT byte-char literal b'X' / b'\x' while at 'b' in Gap mode.
+ /// A valid literal is consumed and the caller resumes in Word mode. An
+ /// invalid literal falls back to ordinary code; returns true if a code '}'
+-/// at depth 1 ended the block (mark_end is already at the end of that '}').
++/// at depth 1 ended the block (mark_end precedes that '}').
+ static bool scan_antt_byte_literal(TSLexer *lexer, unsigned *depth,
+                                    unsigned *comment_depth, enum AnttMode *mode) {
+     advance(lexer);  // consume 'b'
+@@ -483,12 +490,11 @@
+     // Plain byte.
+     bool b2_is_close = (b2 == '}');
+     unsigned depth_before = *depth;
++    if (b2_is_close && depth_before == 1) {
++        // A truncated byte leaves the closing brace to the host.
++        lexer->mark_end(lexer);
++    }
+     advance(lexer);  // consume the byte; lookahead is now byte 3
+-    if (b2_is_close && depth_before == 1) {
+-        // If the literal turns out invalid this '}' ends the block. Remember
+-        // that end position; a later mark_end on a valid literal moves it on.
+-        lexer->mark_end(lexer);
+-    }
+     if (lexer->eof(lexer)) {
+         if (b2_is_close && depth_before == 1) return true;
+         *mode = ANTT_WORD;
+@@ -515,11 +521,10 @@
+ /// AnTT lexical rules (antt_text.rt): -- line comments only at token gaps,
+ /// nested {- -} block comments, double-quoted strings that end at newlines,
+ /// b'X'/b'\x' byte-char literals, «...» escaped names, and brace balancing.
+-static bool scan_antt_block(TSLexer *lexer) {
+-    if (lexer->lookahead != '{') {
+-        return false;
+-    }
+-    advance(lexer);
++static bool scan_antt_content(TSLexer *lexer) {
++    if (lexer->eof(lexer) || lexer->lookahead == '}') {
++        return false;
++    }
+     unsigned depth = 1;
+     unsigned comment_depth = 0;
+     enum AnttMode mode = ANTT_GAP;
+@@ -588,12 +593,12 @@
+
+         // Code: Gap or Word.
+         if (c == '}') {
+-            advance(lexer);
+             if (depth == 1) {
+                 lexer->mark_end(lexer);
+-                lexer->result_symbol = ANTT_BLOCK;
++                lexer->result_symbol = ANTT_CONTENT;
+                 return true;
+             }
++            advance(lexer);
+             depth--;
+             mode = ANTT_GAP;
+             continue;
+@@ -646,7 +651,7 @@
+         }
+         if (c == 'b' && mode == ANTT_GAP) {
+             if (scan_antt_byte_literal(lexer, &depth, &comment_depth, &mode)) {
+-                lexer->result_symbol = ANTT_BLOCK;
++                lexer->result_symbol = ANTT_CONTENT;
+                 return true;
+             }
+             continue;
+@@ -835,6 +840,11 @@
+         return false;
+     }
+
++    // Scan before trivia so indentation and line breaks stay in AnTT.
++    if (valid_symbols[ANTT_CONTENT]) {
++        return scan_antt_content(lexer);
++    }
++
+     Scanner *scanner = (Scanner *)payload;
+
+     if (valid_symbols[BLOCK_COMMENT_CONTENT] || valid_symbols[BLOCK_INNER_DOC_MARKER] ||
+@@ -880,10 +890,6 @@
+         return process_float_literal(lexer);
+     }
+
+-    if (valid_symbols[ANTT_BLOCK]) {
+-        return scan_antt_block(lexer);
+-    }
+-
+     if (scan_context_tokens(lexer, valid_symbols)) {
+         return true;
+     }
+--- a/queries/injections.scm
++++ b/queries/injections.scm
+@@ -9,6 +9,5 @@
+  (#set! injection.include-children))
+
+ ; AnTT proof text inside contract braces (trim the outer braces).
+-((antt_block) @injection.content
+- (#offset! @injection.content 0 1 0 -1)
++((antt_block (antt_content) @injection.content)
+  (#set! injection.language "antt"))

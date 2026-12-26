@@ -1,0 +1,5 @@
+# fixtures/m1/a/src/lib.rt at the exact LF bytes
+# sha256 3358c5f6822314498de226de4d22d1182e9aa808eed7e2214ea9990f88a4cf13
+# owner    inner start/end    rejected whole block start/end (UTF-8, half-open)
+best       358 427            357 428
+max        722 751            721 752

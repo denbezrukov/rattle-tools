@@ -1,0 +1,22 @@
+id = "rattle-tools"
+name = "Rattle Tools"
+version = "0.1.0"
+schema_version = 1
+authors = ["Rattle Tools contributors"]
+description = "Rattle and AnTT coloring and contract navigation for the local development pair"
+repository = "https://github.com/denbezrukov/rattle-tools"
+languages = ["languages/rattle", "languages/antt"]
+
+[language_servers.rattle-tools]
+languages = ["Rattle", "AnTT"]
+language_ids = { Rattle = "rattle", AnTT = "antt" }
+
+# Source pins. The offline package contains both locally generated grammars.
+[grammars.rattle]
+repository = "https://github.com/IVRZ-da/tree-sitter-rattle"
+rev = "3ca2061cbe8233fb4fdb7d830417c1709bb6400a"
+
+[grammars.antt]
+repository = "https://github.com/anthropics/rattle"
+rev = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+path = "antt/editors/tree-sitter"
