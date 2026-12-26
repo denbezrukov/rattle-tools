@@ -45,13 +45,18 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<u8, Box<dyn st
     let root = PairRoot::open(&options.workspace)?;
     let pair = root.read();
     let report = Report::from_analysis(&analyze(&pair, Limits::default()));
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    if options.json {
-        serde_json::to_writer_pretty(&mut out, &report)?;
+    write_report(&report, options.json)
+        .map_err(|error| format!("Could not write the pair report ({error})"))?;
+    Ok(exit_status(&report))
+}
+
+fn write_report(report: &Report, json: bool) -> io::Result<()> {
+    let mut out = io::BufWriter::new(crate::output()?);
+    if json {
+        serde_json::to_writer_pretty(&mut out, report)?;
         writeln!(out)?;
     } else {
         report.write_text(&mut out)?;
     }
-    out.flush()?;
-    Ok(exit_status(&report))
+    out.flush()
 }

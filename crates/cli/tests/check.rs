@@ -234,3 +234,31 @@ fn prints_byte_offsets_after_unicode() {
     let human = String::from_utf8(dir.run(false, false, 2).stdout).unwrap();
     assert!(human.contains("1 diagnostic ("));
 }
+
+#[cfg(unix)]
+#[test]
+fn rejects_a_read_only_output_descriptor() {
+    let dir = Pair::new();
+    for spec in [PROVIDER.as_bytes(), &PROVIDER.as_bytes()[..150]] {
+        dir.set(CALLER, Some(spec));
+        let before = dir.bytes();
+        for json in [true, false] {
+            let mut cmd = Command::new(BINARY);
+            cmd.args(["check", "--pair"]).current_dir(&dir.0);
+            if json {
+                cmd.arg("--json");
+            }
+            // The child can read from this descriptor, but cannot write to it.
+            let sink = fs::File::open(dir.0.join("src/lib.rt")).unwrap();
+            let out = cmd.stdout(sink).output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(
+                String::from_utf8(out.stderr)
+                    .unwrap()
+                    .contains("write the pair report")
+            );
+            assert_eq!(dir.bytes(), before);
+            dir.run(json, false, i32::from(spec.len() == 150));
+        }
+    }
+}
