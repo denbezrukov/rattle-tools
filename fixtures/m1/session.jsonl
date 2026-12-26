@@ -1,0 +1,13 @@
+{"name":"Base","versions":[1,1],"sites":[[376,15,29],[740,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",740,746],"errors":[],"complete":true,"exit":0}
+{"name":"Dot","versions":[2,1],"sites":[[376,15,29],[740,25,29]],"definitions":[[161,167],null],"completion":["larger",740,740],"errors":[],"complete":true,"exit":0}
+{"name":"Restore","versions":[3,1],"sites":[[376,15,29],[740,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",740,746],"errors":[],"complete":true,"exit":0}
+{"name":"Remove","versions":[3,2],"sites":[[376,15,29],[740,25,29]],"definitions":[null,null],"completion":null,"errors":[["src/lib.rt","spec.missingMember",376,382],["src/lib.rt","spec.missingMember",740,746]],"complete":true,"exit":1}
+{"name":"Undo","versions":[3,3],"sites":[[376,15,29],[740,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",740,746],"errors":[],"complete":true,"exit":0}
+{"name":"RemoveAgain","versions":[3,4],"sites":[[376,15,29],[740,25,29]],"definitions":[null,null],"completion":null,"errors":[["src/lib.rt","spec.missingMember",376,382],["src/lib.rt","spec.missingMember",740,746]],"complete":true,"exit":1}
+{"name":"Close","versions":[3,null],"sites":[[376,15,29],[740,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",740,746],"errors":[],"complete":true,"exit":0}
+{"name":"Reopen","versions":[3,1],"sites":[[376,15,29],[740,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",740,746],"errors":[],"complete":true,"exit":0}
+{"name":"MoveProvider","versions":[1,1],"sites":[[376,15,29],[740,25,29]],"definitions":[[169,175],[169,175]],"completion":["larger",740,746],"errors":[],"complete":true,"exit":0}
+{"name":"MoveCaller","versions":[1,1],"sites":[[376,15,29],[761,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",761,767],"errors":[],"complete":true,"exit":0}
+{"name":"Break","versions":[1,1],"sites":[[376,15,29],[731,25,29]],"definitions":[[161,167],[161,167]],"completion":["larger",731,737],"errors":[["src/lib.rt","syntax.expectedExpression",634,635]],"complete":false,"exit":1}
+{"name":"Rename","versions":[1,1],"sites":[[376,15,29],[741,25,29]],"definitions":[[161,168],[161,168]],"completion":["greater",741,748],"errors":[],"complete":true,"exit":0}
+{"name":"Unavailable","versions":[1,null],"sites":[[376,15,29],[740,25,29]],"definitions":[null,null],"completion":null,"errors":[["specs/Lib.antt","scope.unavailable",0,0]],"complete":false,"exit":2}

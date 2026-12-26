@@ -4,6 +4,9 @@ mod queries;
 mod sync;
 mod transport;
 
+#[cfg(all(test, unix))]
+mod tests;
+
 use crossbeam_channel::{Sender, bounded, select};
 use diagnostics::Batch;
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
