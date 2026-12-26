@@ -441,7 +441,7 @@ fn capability_control() {
     assert!(send(&mut missing, ToServer, json!({"method":"shutdown","id":2})).is_err());
 }
 
-fn launch(pair: &Pair, mode: Mode, a: &str) -> Memory {
+fn open_buffers(pair: &Pair, mode: Mode, a: &str) -> Memory {
     let mut r = handshake(pair, mode);
     send(
         &mut r,
@@ -462,6 +462,18 @@ fn launch(pair: &Pair, mode: Mode, a: &str) -> Memory {
     r.server.clear();
     r
 }
+fn publication(pair: &Pair, path: &str, version: i32, items: Vec<Value>) -> Value {
+    json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
+        "params":{"uri":pair.uri(path),"version":version,"diagnostics":items}})
+}
+fn launch(pair: &Pair, mode: Mode, a: &str) -> Memory {
+    let mut r = open_buffers(pair, mode, a);
+    for path in [PROVIDER, CALLER] {
+        send(&mut r, ToClient, publication(pair, path, 1, vec![])).unwrap();
+    }
+    r.client.clear();
+    r
+}
 fn change(pair: &Pair, path: &str, v: i32, text: &str) -> Value {
     json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
         "textDocument":{"uri":pair.uri(path),"version":v},"contentChanges":[{"text":text}]}})
@@ -469,7 +481,7 @@ fn change(pair: &Pair, path: &str, v: i32, text: &str) -> Value {
 fn dot(word: &str) -> String {
     format!("{}{word}{}", &BASE[..740], &BASE[751..])
 }
-fn hold(r: &mut Memory, pair: &Pair, id: &Value) -> Value {
+fn suggest(r: &mut Memory, pair: &Pair, id: &Value) -> Value {
     send(
         r,
         ToServer,
@@ -477,12 +489,15 @@ fn hold(r: &mut Memory, pair: &Pair, id: &Value) -> Value {
         "textDocument":{"uri":pair.uri(CALLER)},"position":{"line":25,"character":29}}}),
     )
     .unwrap();
-    let reply = json!({
+    json!({
         "jsonrpc":"2.0", "id":id, "result":{"isIncomplete":true, "items":[{
             "label":"larger", "insertTextFormat":1,
             "textEdit":{"newText":"larger", "range":range(BASE,740,740)}
         }]}
-    });
+    })
+}
+fn hold(r: &mut Memory, pair: &Pair, id: &Value) -> Value {
+    let reply = suggest(r, pair, id);
     send(r, ToClient, reply.clone()).unwrap();
     assert!(r.client.is_empty(), "no completed response was held");
     reply
@@ -541,6 +556,30 @@ fn release_after_full_change() {
 }
 
 #[test]
+fn require_acknowledged_pair() {
+    let pair = Pair::new();
+    for suffix in [
+        "specs/n/../Lib.antt",
+        "specs/%2e/Lib.antt",
+        "specs/Lib.antt/",
+        "specs//Lib.antt",
+        "specs%2FLib.antt",
+    ] {
+        let mut r = handshake(&pair, Mode::Provider);
+        let uri = pair.uri(PROVIDER).replace(PROVIDER, suffix);
+        let open = json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"languageId":"antt","text":SPEC,"version":1}}});
+        assert!(send(&mut r, ToServer, open).is_err(), "accepted {suffix}");
+    }
+    let mut r = open_buffers(&pair, Mode::Provider, &dot(""));
+    let reply = suggest(&mut r, &pair, &json!(9));
+    assert!(
+        send(&mut r, ToClient, reply).is_err(),
+        "neither opening acknowledged"
+    );
+}
+
+#[test]
 fn provider_only_change() {
     let pair = Pair::new();
     let mut r = launch(&pair, Mode::Provider, &dot(""));
@@ -570,14 +609,17 @@ fn provider_only_change() {
 #[test]
 fn ordered_diagnostic_delivery() {
     let p = Pair::new();
-    let start = || {
+    let remove = || {
         let mut r = launch(&p, Mode::Diagnostics, BASE);
         send(&mut r, ToServer, change(&p, PROVIDER, 2, &SPEC[..150])).unwrap();
         r
     };
-    let report = |uri: &str, version, items: Vec<Value>| {
-        json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
-        "params":{"uri":p.uri(uri),"version":version,"diagnostics":items}})
+    let report = |uri: &str, version, items| publication(&p, uri, version, items);
+    let start = || {
+        let mut r = remove();
+        send(&mut r, ToClient, report(PROVIDER, 2, vec![])).unwrap();
+        r.client.clear();
+        r
     };
     let errors = report(
         CALLER,
@@ -608,6 +650,21 @@ fn ordered_diagnostic_delivery() {
         [wire(&errors), wire(&undone), wire(&clear)].concat()
     );
 
+    let mut waiting = remove();
+    assert!(
+        send(&mut waiting, ToClient, errors.clone()).is_err(),
+        "credited before Remove acknowledgment"
+    );
+    let mut stale = remove();
+    assert!(send(&mut stale, ToClient, report(PROVIDER, 1, vec![])).is_err());
+    let mut premature = start();
+    assert!(send(&mut premature, ToClient, clear.clone()).is_err());
+    let mut old_source = start();
+    let mut bad = errors.clone();
+    bad["params"]["diagnostics"][0]["data"] = json!({
+        "callerOpen":1,"callerVersion":1,"providerOpen":1,"providerVersion":1
+    });
+    assert!(send(&mut old_source, ToClient, bad).is_err());
     let mut no_ack = start();
     send(&mut no_ack, ToClient, errors.clone()).unwrap();
     send(&mut no_ack, ToServer, undo.clone()).unwrap();

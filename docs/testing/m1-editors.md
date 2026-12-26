@@ -95,9 +95,11 @@ PY
 | `--hold-other` | Wait for the first successful Dot response to be held. Type `other` before the brace. Check that the old reply is delivered only after the entire change reached the server pipe. |
 | `--hold-larg` | Repeat with `larg`. A fresh request may offer `larger`. Identify it by ID and leave it unaccepted. |
 | `--hold-provider` | Keep Dot unchanged. After hold, do Remove in the provider. Require delivery of the old reply and no `larger` in a fresh query. Record any focus loss. |
-| `--hold-diagnostics` | Begin in Base. Do Remove. Wait for the two caller errors to be held. Undo. The relay waits for the provider acknowledgment and caller clear, then drains the original server stream in order. |
+| `--hold-diagnostics` | Begin in Base. Do Remove. Wait for the two caller errors to be held. Undo. The relay checks the provider version before both the errors and the clear. It drains the original server stream in order. |
 
 Each connection creates one private JSONL file in `$trial`. Start with both files open.
+In hold modes use the exact URI prefix from initialization followed by the two literal
+relative paths. Wait for versioned reports for both files before starting the edit.
 For completion, observe whether typing the dot triggers the request. Invoke it manually if needed.
 In another shell follow the file for that connection with `tail -f` in the private directory.
 Wait for `side` to equal `hold` **before** making the next edit. A hold starts the test.

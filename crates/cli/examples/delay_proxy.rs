@@ -209,26 +209,30 @@ fn local(uri: &Value) -> Option<PathBuf> {
     }
     url.to_file_path().ok()
 }
-fn selects(p: &Value, workspace: &Path) -> bool {
+fn selected_root<'a>(p: &'a Value, workspace: &Path) -> Option<&'a str> {
     let mut roots = vec![];
     if !p["rootUri"].is_null() {
         roots.push(&p["rootUri"]);
     }
     if !p["workspaceFolders"].is_null() {
-        let Some(folders) = p["workspaceFolders"].as_array() else {
-            return false;
-        };
+        let folders = p["workspaceFolders"].as_array()?;
         if folders.len() > 1 {
-            return false;
+            return None;
         }
         if let Some(first) = folders.first() {
             roots.push(&first["uri"]);
         }
     }
-    !roots.is_empty()
-        && roots
-            .iter()
-            .all(|uri| local(uri).as_deref() == Some(workspace))
+    if roots
+        .iter()
+        .any(|uri| local(uri).as_deref() != Some(workspace))
+    {
+        return None;
+    }
+    // Use the spelling the server accepted at initialization. URL parsing can
+    // collapse dot segments or escaped separators that the backend refuses.
+    let uri = roots.first()?.as_str()?;
+    Some(uri.strip_suffix('/').unwrap_or(uri))
 }
 fn dot(word: &str) -> String {
     format!("{}{word}{}", &BASE[..740], &BASE[751..])
@@ -248,12 +252,13 @@ fn insertion(body: &Value) -> bool {
         && item.get("insertTextFormat").is_none_or(|v| v == 1)
         && item["textEdit"] == json!({"newText":"larger","range":{"start":pos,"end":pos}})
 }
-fn missing_pair(list: &Value) -> bool {
+fn missing_pair(list: &Value, source: &Value) -> bool {
     let Some(items) = list.as_array() else {
         return false;
     };
     items.len() == 2 && items.iter().zip([15, 25]).all(|(item, line)| {
-        item["code"] == "spec.missingMember"
+        item.get("data").is_none_or(|data| data == source)
+            && item["code"] == "spec.missingMember"
             && item["severity"] == 1
             && item["range"]
                 == json!({"start":{"line":line,"character":29},"end":{"line":line,"character":35}})
@@ -261,6 +266,7 @@ fn missing_pair(list: &Value) -> bool {
 }
 
 struct Buffer {
+    observed: bool,
     uri: Value,
     version: i32,
     text: String,
@@ -279,8 +285,12 @@ impl Buffer {
                 let text = d["text"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("missing document text"))?;
-                require(slot.is_none(), "duplicate open")?;
+                require(
+                    slot.is_none() && d["languageId"].is_string(),
+                    "duplicate or invalid open",
+                )?;
                 *slot = Some(Self {
+                    observed: false,
                     uri: d["uri"].clone(),
                     version: Self::version(d)?,
                     text: text.to_owned(),
@@ -336,6 +346,7 @@ enum Phase {
 enum Barrier {
     Looking(Vec<Value>),
     Removed,
+    ExpectErrors,
     Completion(Frame),
     Reports { frames: Vec<Frame>, undo: Undo },
     Done,
@@ -353,6 +364,8 @@ pub struct Relay<C, S, L> {
     phase: Phase,
     barrier: Barrier,
     root: PathBuf,
+    uri_root: String,
+    opens: [u64; 2],
     mode: Mode,
     caller: Option<Buffer>,
     provider: Option<Buffer>,
@@ -381,6 +394,8 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
             phase: Phase::New,
             barrier,
             root,
+            uri_root: String::new(),
+            opens: [0; 2],
             mode,
             caller: None,
             provider: None,
@@ -417,11 +432,12 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
         match method {
             "initialize" => {
                 require(
-                    matches!(self.phase, Phase::New)
-                        && !msg["id"].is_null()
-                        && selects(&msg["params"], &self.root),
+                    matches!(self.phase, Phase::New) && !msg["id"].is_null(),
                     "unexpected initialization or workspace",
                 )?;
+                self.uri_root = selected_root(&msg["params"], &self.root)
+                    .ok_or_else(|| io::Error::other("unexpected workspace"))?
+                    .to_owned();
                 self.phase = Phase::Opening(msg["id"].clone());
             }
             "shutdown" => {
@@ -468,6 +484,12 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
         if !caller && path != self.root.join(PROVIDER) {
             return Ok(false);
         }
+        let file = if caller { CALLER } else { PROVIDER };
+        require(
+            matches!(self.phase, Phase::Running)
+                && p["textDocument"]["uri"] == format!("{}/{file}", self.uri_root),
+            "pair URI does not match the initialized root",
+        )?;
         if method == "textDocument/completion"
             && caller
             && self.mode != Mode::Diagnostics
@@ -497,7 +519,14 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
         } else {
             &mut self.provider
         };
+        require(
+            msg.get("id").is_none(),
+            "document updates are notifications",
+        )?;
         Buffer::update(slot, method, p)?;
+        if method == "textDocument/didOpen" {
+            self.opens[usize::from(!caller)] += 1;
+        }
         let change = method == "textDocument/didChange";
         let a = self.caller.as_ref().map(|d| d.text.as_str());
         let b = self.provider.as_ref().map(|d| d.text.as_str());
@@ -510,6 +539,11 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
                     && a == Some(BASE)
                     && b == Some(&SPEC[..150])
                 {
+                    require(
+                        self.caller.as_ref().is_some_and(|d| d.observed)
+                            && self.provider.as_ref().is_some_and(|d| d.observed),
+                        "both files must be observed before Remove",
+                    )?;
                     self.barrier = Barrier::Removed;
                 }
             }
@@ -529,7 +563,7 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
                 };
                 return Ok(a == Some(dot(word).as_str()) && b == Some(SPEC));
             }
-            Barrier::Removed => {
+            Barrier::Removed | Barrier::ExpectErrors => {
                 return Err(io::Error::other("expected both Remove errors before undo"));
             }
             Barrier::Reports { undo, .. } => {
@@ -571,18 +605,29 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
         }
         let msg = &frame.body;
         let p = &msg["params"];
-        let caller_report = msg["method"] == "textDocument/publishDiagnostics"
-            && local(&p["uri"]) == Some(self.root.join(CALLER));
-        let current = caller_report
-            && self
-                .caller
-                .as_ref()
-                .is_some_and(|doc| p["version"] == doc.version && p["uri"] == doc.uri);
+        let report = msg["method"] == "textDocument/publishDiagnostics";
+        let caller_report = report && local(&p["uri"]) == Some(self.root.join(CALLER));
+        let provider_report = report && local(&p["uri"]) == Some(self.root.join(PROVIDER));
+        let observe = |doc: &mut Buffer| {
+            let current =
+                p["uri"] == doc.uri && p["version"] == doc.version && p["diagnostics"].is_array();
+            doc.observed |= current;
+            current
+        };
+        let current = caller_report && self.caller.as_mut().is_some_and(observe);
+        let provider_ack = provider_report
+            && self.provider.as_mut().is_some_and(observe)
+            && p["diagnostics"] == json!([]);
         match &mut self.barrier {
             Barrier::Looking(ids) if msg.get("method").is_none() => {
                 if let Some(i) = ids.iter().position(|id| *id == msg["id"]) {
                     ids.swap_remove(i);
                     if insertion(msg) {
+                        require(
+                            self.caller.as_ref().is_some_and(|d| d.observed)
+                                && self.provider.as_ref().is_some_and(|d| d.observed),
+                            "completion before both opened files were observed",
+                        )?;
                         self.trace.record("hold", &json!({"id":msg["id"]}))?;
                         self.barrier = Barrier::Completion(frame);
                         return Ok(());
@@ -595,7 +640,20 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
                     "duplicate held response",
                 )?;
             }
-            Barrier::Removed if current && missing_pair(&p["diagnostics"]) => {
+            Barrier::Removed if provider_report || caller_report => {
+                require(provider_ack, "expected Remove acknowledgment first")?;
+                self.barrier = Barrier::ExpectErrors;
+            }
+            Barrier::ExpectErrors if caller_report || provider_report => {
+                let source = json!({
+                    "callerOpen":self.opens[0],"providerOpen":self.opens[1],
+                    "callerVersion":self.caller.as_ref().map(|d|d.version),
+                    "providerVersion":self.provider.as_ref().map(|d|d.version)
+                });
+                require(
+                    current && missing_pair(&p["diagnostics"], &source),
+                    "expected exactly both errors from the acknowledged Remove",
+                )?;
                 self.trace
                     .record("hold", &json!({"version":p["version"]}))?;
                 self.barrier = Barrier::Reports {
@@ -607,14 +665,11 @@ impl<C: Write, S: Write, L: Write> Relay<C, S, L> {
             Barrier::Reports { frames, undo } => {
                 // Both caller publications have the same version. The provider
                 // publication is the evidence that this clear belongs to undo.
-                if msg["method"] == "textDocument/publishDiagnostics"
-                    && self
-                        .provider
-                        .as_ref()
-                        .is_some_and(|doc| doc.uri == p["uri"] && doc.version == p["version"])
-                    && *undo == Undo::Forwarded
-                    && p["diagnostics"] == json!([])
-                {
+                if provider_report {
+                    require(
+                        provider_ack && *undo == Undo::Forwarded,
+                        "unexpected provider acknowledgment",
+                    )?;
                     *undo = Undo::Acknowledged;
                 }
                 if caller_report {
