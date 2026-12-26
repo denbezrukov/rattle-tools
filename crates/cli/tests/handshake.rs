@@ -254,3 +254,37 @@ fn incompatible_encoding_consumes_just_one_frame() {
     }
     c.finish();
 }
+
+#[test]
+fn positional_arrays_cannot_claim_a_workspace() {
+    let pair = Pair::new();
+    let mut c = Client::spawn();
+    let valid = json!({"processId":null,"workspaceFolders":[{"name":"a","uri":pair.uri("")}],
+        "clientInfo":{"name":"editor","version":"1"},
+        "capabilities":{"general":{"positionEncodings":["utf-8","utf-16"]},
+            "experimental":{"lists":[[1,2],["a","b"]]},"extensionField":[{}]},
+        "initializationOptions":[{"languages":["rattle","antt"]}]});
+    for replacement in [
+        json!({"capabilities":[null,null,null,null,null,null]}),
+        json!({"capabilities":[{},null,null,null,{"positionEncodings":["utf-16"]},null]}),
+        json!({"capabilities":{"general":[null,null,null,null]}}),
+        json!({"clientInfo":["editor","1"]}),
+        json!({"capabilities":{"textDocument":{"definition":[null,null]}}}),
+        json!({"capabilities":{"textDocument":{"completion":{"completionItem":{"resolveSupport":[["data"]]}}}}}),
+    ] {
+        let mut bad = valid.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(replacement.as_object().unwrap().clone());
+        let reply = c.request(1, "initialize", bad);
+        assert_eq!(reply["error"]["code"], -32602, "{replacement}");
+        assert!(c.notices.is_empty());
+    }
+    let retry = c.request(2, "initialize", valid);
+    assert_eq!(
+        retry["result"]["capabilities"]["positionEncoding"],
+        "utf-16"
+    );
+    c.notify("initialized", json!({}));
+    c.finish();
+}

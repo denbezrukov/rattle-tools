@@ -5,6 +5,7 @@ use lsp_types::{
     InitializeParams, TextDocumentContentChangeEvent,
 };
 use rattle_tools_host::{Event, PairFile, PairRoot, Session};
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
 use url::Url;
@@ -16,6 +17,26 @@ const INVALID_ROOT: &str =
 pub(super) struct Workspace {
     root: PathBuf,
     pub session: Session,
+}
+
+// Serde can decode a Rust struct from a positional array. That would turn
+// e.g. a six-element list into ClientCapabilities and claim the session.
+// Compare the structure of recognized fields with their wire representation
+// once at startup. Unknown extension fields and arbitrary options stay legal.
+fn same_containers(given: &Value, wire: &Value) -> bool {
+    match (given, wire) {
+        (Value::Object(a), Value::Object(b)) => b
+            .iter()
+            .all(|(key, value)| a.get(key).is_none_or(|item| same_containers(item, value))),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(item, value)| same_containers(item, value))
+        }
+        (Value::Object(_) | Value::Array(_), _) | (_, Value::Object(_) | Value::Array(_)) => false,
+        _ => true,
+    }
 }
 
 impl Workspace {
@@ -40,9 +61,12 @@ impl Workspace {
             return Err("The workspace folder and root URI must select the same directory.");
         }
         let root = folder.or(root).ok_or(ROOT_REQUIRED)?;
-        // Validate the remaining required fields before opening anything.
-        serde_json::from_value::<InitializeParams>(params)
+        let wire = InitializeParams::deserialize(&params)
+            .and_then(serde_json::to_value)
             .map_err(|_| "Invalid initialize parameters.")?;
+        if !same_containers(&params, &wire) {
+            return Err("Use named fields for initialization objects.");
+        }
         let pair =
             PairRoot::open(&root).map_err(|_| "Cannot open the selected local pair directory.")?;
         Ok(Self {
