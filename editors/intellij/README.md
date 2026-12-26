@@ -30,7 +30,10 @@ printf 'Project folder  %s/pair\nServer path     %s/rattle-tools\n' "$trial" "$t
 Check for a clean result. Use a private, installed copy of the binary.
 Cargo can leave hard links in its build tree. The setting requires a
 literal absolute path to a regular executable with a single link outside
-the project. Use no arguments or dot segments. Interior spaces are fine.
+the project. Use the physical path printed above. Neither the file nor
+its parent directories may be symlinks. In particular, a linked directory
+can let a project redirect an otherwise external command. Use no arguments
+or dot segments. Interior spaces are fine.
 Avoid trailing spaces, a final slash, backslashes and control characters.
 IDEA can change a program name containing these characters. Keep the
 executable and its parent directories under your control. The plugin does
@@ -124,6 +127,8 @@ document before any response arrives. It waits for the unversioned
 close of any previous open and a current provider report before
 accepting the paired caller diagnostics. Recheck that ordering on
 other builds and after rapid close and reopen with a reused version.
+Also edit an unsaved, hidden file after dropping the previous buffer.
+IDEA can send a new open for that edit without reopening a tab.
 
 Check the saved bytes before and after closing the last provider tab.
 IDEA can keep an unsaved document after its tab closes and replay it on

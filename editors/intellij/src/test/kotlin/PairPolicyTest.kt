@@ -36,7 +36,7 @@ class PairPolicyTest {
     }
 
     @Test fun trustedLiteralCommandOnly() {
-        val root = folder.newFolder("pair").toPath()
+        val root = folder.newFolder("pair").toPath().toRealPath()
         val file = executable(root.resolveSibling("pair-tools ; echo ignored"))
         assertEquals(
             listOf(file.toRealPath().toString(), "lsp", "--pair"),
@@ -50,7 +50,7 @@ class PairPolicyTest {
     }
 
     @Test fun onlyAcceptPathsThatSurviveIdeaCommandPreparation() {
-        val root = folder.newFolder("pair").toPath()
+        val root = folder.newFolder("pair").toPath().toRealPath()
         val normal = executable(root.resolveSibling("private tool"))
         val spaced = executable(root.resolveSibling("private tool "))
         val withSlash = executable(Files.createDirectory(root.resolveSibling("tools")).resolve("server"))
@@ -68,7 +68,7 @@ class PairPolicyTest {
     }
 
     @Test fun refuseProjectExecutablesAndAliases() {
-        val root = folder.newFolder("pair").toPath()
+        val root = folder.newFolder("pair").toPath().toRealPath()
         val inside = executable(root.resolve("tool"))
         val outside = executable(root.resolveSibling("tool"))
         val inward = Files.createSymbolicLink(root.resolveSibling("inward"), inside)
@@ -80,6 +80,23 @@ class PairPolicyTest {
             assertNull(file.toString(), serverCommand(root, file.toString(), true))
         }
         assertNull(serverCommand(alias, outside.toString(), true))
+    }
+
+    @Test fun requireDirectInstallationDirectories() {
+        val root = folder.newFolder("pair").toPath().toRealPath()
+        val tools = Files.createDirectory(root.resolveSibling("trusted tools"))
+        val binary = executable(tools.resolve("server"))
+        val output = Files.createDirectory(root.resolve("output"))
+        val pointer = Files.createSymbolicLink(output.resolve("bin"), tools)
+        val alias = Files.createSymbolicLink(root.resolveSibling("alias"), output)
+        val indirect = Files.createSymbolicLink(root.resolveSibling("current"), pointer)
+
+        assertEquals(binary.toString(), serverCommand(root, binary.toString(), true)?.first())
+        for (dir in listOf(alias.resolve("bin"), indirect)) {
+            val file = dir.resolve("server")
+            assertEquals(binary, file.toRealPath())
+            assertNull(file.toString(), serverCommand(root, file.toString(), true))
+        }
     }
 
     private fun handshake() = InitializeResult(ServerCapabilities().apply {
@@ -261,24 +278,28 @@ class PairPolicyTest {
     }
 
     @Test fun hiddenDropThenReopenOfTheSameDocument() {
-        val gate = Reports<Any>()
-        val caller = Buffer(Any(), 4)
-        val provider = Buffer(Any(), 1)
-        gate.opening(Member.CALLER, caller.document, 0)
-        gate.opening(Member.PROVIDER, provider.document, 0)
-        assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
-        assertTrue(gate.accept(Member.CALLER, 4, caller, provider))
-        assertTrue(gate.ready(caller, provider))
-        // A dirty tab can disappear without closing the server overlay.
-        // On drop IDEA can later send didClose and prepare a new didOpen
-        // before the close reaches us, with no second tab-close event.
-        gate.opening(Member.PROVIDER, provider.document, 1)
-        gate.opening(Member.PROVIDER, provider.document, 1)
-        assertFalse(gate.ready(caller, provider))
-        assertFalse(gate.accept(Member.PROVIDER, null, caller, provider))
-        assertFalse(gate.accept(Member.CALLER, 4, caller, provider))
-        assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
-        assertTrue(gate.accept(Member.CALLER, 4, caller, provider))
-        assertTrue(gate.ready(caller, provider))
+        // A tab can reopen the same version. A background edit can also
+        // open a new version while the tab stays closed.
+        for (nextVersion in listOf(1, 2)) {
+            val gate = Reports<Any>()
+            val caller = Buffer(Any(), 4)
+            val provider = Buffer(Any(), 1)
+            gate.opening(Member.CALLER, caller.document, 0)
+            gate.opening(Member.PROVIDER, provider.document, 0)
+            assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
+            assertTrue(gate.accept(Member.CALLER, 4, caller, provider))
+            assertTrue(gate.ready(caller, provider))
+
+            // No second tab-close event when the hidden buffer is dropped.
+            val next = Buffer(provider.document, nextVersion)
+            gate.opening(Member.PROVIDER, next.document, 1)
+            gate.opening(Member.PROVIDER, next.document, 1)
+            assertFalse(gate.ready(caller, next))
+            assertFalse(gate.accept(Member.PROVIDER, null, caller, next))
+            assertFalse(gate.accept(Member.CALLER, 4, caller, next))
+            assertTrue(gate.accept(Member.PROVIDER, nextVersion, caller, next))
+            assertTrue(gate.accept(Member.CALLER, 4, caller, next))
+            assertTrue(gate.ready(caller, next))
+        }
     }
 }

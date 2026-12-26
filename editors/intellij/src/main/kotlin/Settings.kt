@@ -68,7 +68,7 @@ class PairConfigurable : Configurable {
             add(JPanel(BorderLayout(8, 6)).apply {
                 add(JLabel("Server executable").apply { labelFor = path }, BorderLayout.WEST)
                 add(path, BorderLayout.CENTER)
-                add(JLabel("<html>Use the absolute path to your own copy of rattle-tools outside the project.<br>" +
+                add(JLabel("<html>Choose your own copy of rattle-tools outside the project. Use an absolute path without symlinks.<br>" +
                     "Arguments are fixed to <code>lsp --pair</code>. Clear this field for coloring only.</html>"),
                     BorderLayout.SOUTH)
             }, BorderLayout.NORTH)

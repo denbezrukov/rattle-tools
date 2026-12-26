@@ -55,7 +55,10 @@ internal fun serverCommand(root: Path, setting: String, trusted: Boolean): List<
         if (!literalPath(path) || Path.of(path) != binary) return null
         val project = root.toRealPath()
         if (binary.startsWith(project) || !Files.isExecutable(binary)) return null
-        if (generateSequence(file.parent) { it.parent }.any { Files.isSameFile(it, project) }) return null
+        // A linked directory can enter the project and lead back out.
+        for (dir in generateSequence(file.parent) { it.parent }) {
+            if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || Files.isSameFile(dir, project)) return null
+        }
         if (Files.getAttribute(binary, "unix:nlink", NOFOLLOW_LINKS) != 1) return null
         listOf(path, "lsp", "--pair")
     } catch (_: IOException) {
@@ -94,15 +97,15 @@ internal class Reports<D : Any> {
     // newest document. Each older open still owes one unversioned close.
     private class Stream<D : Any> {
         private var document: D? = null
-        private var tab = 0L
+        private var openRevision = 0L
         private var pendingCloses = 0L
         val open get() = document != null || pendingCloses != 0L
 
-        fun opening(next: D, nextTab: Long) {
-            if (document === next && tab == nextTab) return
+        fun opening(next: D, revision: Long) {
+            if (document === next && openRevision == revision) return
             closing()
             document = next
-            tab = nextTab
+            openRevision = revision
         }
 
         fun closing() {
@@ -128,8 +131,8 @@ internal class Reports<D : Any> {
     private var preceding: Buffer<D>? = null
 
     @Synchronized
-    fun opening(file: Member, document: D, tab: Long) {
-        (if (file == Member.PROVIDER) providers else callers).opening(document, tab)
+    fun opening(file: Member, document: D, revision: Long) {
+        (if (file == Member.PROVIDER) providers else callers).opening(document, revision)
     }
 
     @Synchronized

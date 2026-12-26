@@ -51,8 +51,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 private const val TITLE = "Rattle Tools"
-private const val SETUP = "In Settings → Tools → Rattle Tools, choose the absolute path to your own " +
-    "executable copy of rattle-tools outside the project. It must support lsp --pair."
+private const val SETUP = "In Settings → Tools → Rattle Tools, choose your own copy of rattle-tools outside the project. " +
+    "Use an absolute path without symlinks. The executable must support lsp --pair."
 
 private fun Project.pairRoot(): VirtualFile? = getBaseDirectories().singleOrNull()
     ?.takeIf { it.isValid && it.isDirectory && it.isInLocalFileSystem }
@@ -81,9 +81,9 @@ internal class PairSession(private val project: Project) : Disposable {
     @Volatile private var child: Process? = null
     @Volatile private var root: Path? = null
     val revision = AtomicLong()
-    private val tabs = Member.entries.associateWith { AtomicLong() }
+    private val fileRevisions = Member.entries.associateWith { AtomicLong() }
 
-    fun tab(file: Member) = tabs.getValue(file).get()
+    fun revisionFor(file: Member) = fileRevisions.getValue(file).get()
 
     init {
         EditorFactory.getInstance().eventMulticaster.addDocumentListener(object : DocumentListener {
@@ -104,7 +104,7 @@ internal class PairSession(private val project: Project) : Disposable {
         })
         connection.subscribe(FileEditorManagerListener.Before.FILE_EDITOR_MANAGER,
             object : FileEditorManagerListener.Before {
-                override fun beforeFileOpened(source: FileEditorManager, file: VirtualFile) = changed(file, opening = true)
+                override fun beforeFileOpened(source: FileEditorManager, file: VirtualFile) = changed(file)
                 override fun beforeFileClosed(source: FileEditorManager, file: VirtualFile) = changed(file)
             })
         connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
@@ -123,12 +123,13 @@ internal class PairSession(private val project: Project) : Disposable {
         })
     }
 
-    private fun changed(file: VirtualFile, opening: Boolean = false) {
+    private fun changed(file: VirtualFile) {
         val dir = root ?: return
         if (!file.isInLocalFileSystem || !Member.candidate(file.name)) return
         val member = Member.at(dir, Path.of(file.path)) ?: return
         revision.incrementAndGet()
-        if (opening) tabs.getValue(member).incrementAndGet()
+        // Editing a hidden document can trigger didOpen without a tab event.
+        fileRevisions.getValue(member).incrementAndGet()
     }
 
     fun runningAt(directory: Path) = directory == root && child?.isAlive == true
@@ -187,7 +188,7 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
         // action that builds didOpen, before a response can reach us.
         if (selection != null && !project.isDisposed && ApplicationManager.getApplication().isWriteAccessAllowed) {
             FileDocumentManager.getInstance().getCachedDocument(file)?.let {
-                reports.opening(member, it, project.session().tab(member))
+                reports.opening(member, it, project.session().revisionFor(member))
             }
         }
         return member.language
