@@ -1,0 +1,134 @@
+{
+  "name": "Rattle",
+  "scopeName": "source.rattle",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "name": "comment.line.double-slash.rattle",
+      "match": "//.*"
+    },
+    {
+      "name": "string.quoted.double.raw.rattle",
+      "begin": "\\b(?:b|c)?r(#*)\"",
+      "end": "\"\\1"
+    },
+    {
+      "name": "string.quoted.double.rattle",
+      "begin": "(?:\\b[bc])?\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.rattle",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single.rattle",
+      "match": "(?:\\bb)?'(?:\\\\(?:x\\h\\h|u\\{\\h+\\}|.)|[^'\\\\])'"
+    },
+    {
+      "name": "variable.language.lifetime.rattle",
+      "match": "'[_[:alpha:]]\\w*"
+    },
+    {
+      "begin": "\\b(requires|ensures|always|canceled|panics_only_if|total_if|spec|ghost|prove)\\b\\s*[!*]?\\s*(?:\\w+\\s*[:=]?\\s*)?(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.contract.rattle"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.rattle"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.rattle"
+        }
+      },
+      "contentName": "meta.embedded.block.antt",
+      "patterns": [
+        {
+          "include": "#contract"
+        }
+      ]
+    },
+    {
+      "match": "\\b(fn)\\s+(\\w+)",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.rattle"
+        },
+        "2": {
+          "name": "entity.name.function.rattle"
+        }
+      }
+    },
+    {
+      "match": "\\b(struct|enum|trait|type|union)\\s+(\\w+)",
+      "captures": {
+        "1": {
+          "name": "storage.type.rattle"
+        },
+        "2": {
+          "name": "entity.name.type.rattle"
+        }
+      }
+    },
+    {
+      "name": "keyword.control.rattle",
+      "match": "\\b(?:as|async|await|break|const|continue|crate|dyn|else|extern|fn|for|ghost|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|static|super|unsafe|use|where|while|yield)\\b"
+    },
+    {
+      "name": "variable.language.rattle",
+      "match": "\\b(?:self|Self)\\b"
+    },
+    {
+      "name": "constant.language.rattle",
+      "match": "\\b(?:true|false)\\b"
+    },
+    {
+      "name": "storage.type.rattle",
+      "match": "\\b(?:bool|char|str|[ui](?:8|16|32|64|128|size)|f(?:32|64))\\b"
+    },
+    {
+      "name": "constant.numeric.rattle",
+      "match": "\\b\\d[\\w]*\\b"
+    },
+    {
+      "name": "entity.name.type.rattle",
+      "match": "\\b[[:upper:]]\\w*\\b"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.block.rattle",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#comment"
+        }
+      ]
+    },
+    "contract": {
+      "patterns": [
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            {
+              "include": "#contract"
+            }
+          ]
+        },
+        {
+          "include": "source.antt"
+        }
+      ]
+    }
+  }
+}
