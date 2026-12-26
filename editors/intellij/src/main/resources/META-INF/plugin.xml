@@ -1,0 +1,29 @@
+<idea-plugin>
+    <id>io.github.denbezrukov.rattle</id>
+    <name>Rattle Tools</name>
+    <version>0.1.0</version>
+    <vendor url="https://github.com/denbezrukov/rattle-tools">Rattle Tools</vendor>
+    <idea-version since-build="261.26222.65"/>
+    <description>
+        Highlights Rattle and AnTT. Connects one local Rattle project pair to the
+        configured rattle-tools server for diagnostics, navigation and member completion.
+        This development version supports src/lib.rt and specs/Lib.antt in a single root.
+    </description>
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lsp</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Rattle" language="Rattle" extensions="rt"
+                  implementationClass="io.github.denbezrukov.rattle.RattleFileType" fieldName="INSTANCE"/>
+        <fileType name="AnTT" language="AnTT" extensions="antt"
+                  implementationClass="io.github.denbezrukov.rattle.AnttFileType" fieldName="INSTANCE"/>
+        <lang.syntaxHighlighterFactory language="Rattle"
+                  implementationClass="io.github.denbezrukov.rattle.RattleHighlighterFactory"/>
+        <lang.syntaxHighlighterFactory language="AnTT"
+                  implementationClass="io.github.denbezrukov.rattle.AnttHighlighterFactory"/>
+        <platform.lsp.integrationProvider implementation="io.github.denbezrukov.rattle.PairProvider"/>
+        <applicationConfigurable id="io.github.denbezrukov.rattle.settings" parentId="tools"
+                  displayName="Rattle Tools" instance="io.github.denbezrukov.rattle.PairConfigurable"/>
+        <notificationGroup id="Rattle Tools" displayType="BALLOON"/>
+    </extensions>
+</idea-plugin>
