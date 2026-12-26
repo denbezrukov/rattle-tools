@@ -17,13 +17,16 @@ const INVALID_ROOT: &str =
 pub(super) struct Workspace {
     root: PathBuf,
     pub session: Session,
+    pub data_support: bool,
+    caller_uri: Option<String>,
+    provider_uri: Option<String>,
 }
 
 // Serde can decode a Rust struct from a positional array. That would turn
 // e.g. a six-element list into ClientCapabilities and claim the session.
 // Compare the structure of recognized fields with their wire representation
 // once at startup. Unknown extension fields and arbitrary options stay legal.
-fn same_containers(given: &Value, wire: &Value) -> bool {
+pub(super) fn same_containers(given: &Value, wire: &Value) -> bool {
     match (given, wire) {
         (Value::Object(a), Value::Object(b)) => b
             .iter()
@@ -72,6 +75,11 @@ impl Workspace {
         Ok(Self {
             root,
             session: Session::new(pair),
+            data_support: params
+                .pointer("/capabilities/textDocument/publishDiagnostics/dataSupport")
+                == Some(&Value::Bool(true)),
+            caller_uri: None,
+            provider_uri: None,
         })
     }
 
@@ -85,19 +93,46 @@ impl Workspace {
             .find(|f| self.root.join(f.path()) == path)
     }
 
-    pub fn update(&mut self, n: Notification) {
-        let Some(file) = n
-            .params
-            .pointer("/textDocument/uri")
-            .and_then(Value::as_str)
-            .and_then(|u| self.file(u))
-        else {
-            return;
+    // A client can spell the same local path in several ways. Keep exactly
+    // the spelling it opened until the corresponding close is accepted.
+    pub fn uri(&self, file: PairFile) -> String {
+        let open = match file {
+            PairFile::Caller => &self.caller_uri,
+            PairFile::Provider => &self.provider_uri,
         };
+        open.clone().unwrap_or_else(|| {
+            Url::from_file_path(self.root.join(file.path()))
+                .expect("workspace roots are absolute local paths")
+                .into()
+        })
+    }
+
+    /// On a successful close, return the URI whose diagnostics must be cleared.
+    pub fn update(&mut self, n: Notification) -> Option<String> {
+        if n.method == "workspace/didChangeWatchedFiles" {
+            let changes = n.params["changes"].as_array()?;
+            if changes.iter().any(|e| {
+                matches!(e["type"].as_u64(), Some(1..=3))
+                    && e["uri"].as_str().and_then(|u| self.file(u)).is_some()
+            }) {
+                let _ = self.session.apply(Event::Refresh);
+            }
+            return None;
+        }
+        let uri = n.params.pointer("/textDocument/uri")?.as_str()?;
+        let file = self.file(uri)?;
+        let slot = match file {
+            PairFile::Caller => &mut self.caller_uri,
+            PairFile::Provider => &mut self.provider_uri,
+        };
+        if n.method != "textDocument/didOpen" && slot.as_deref() != Some(uri) {
+            return None;
+        }
+        let opening = (n.method == "textDocument/didOpen").then(|| uri.to_owned());
         let event = match n.method.as_str() {
             "textDocument/didOpen" => {
                 let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(n.params) else {
-                    return;
+                    return None;
                 };
                 let doc = p.text_document;
                 Event::Open {
@@ -114,17 +149,17 @@ impl Workspace {
                         !e.is_object() || e.get("range").is_some() || e.get("rangeLength").is_some()
                     })
                 }) {
-                    return;
+                    return None;
                 }
                 let Ok(mut p) = serde_json::from_value::<DidChangeTextDocumentParams>(n.params)
                 else {
-                    return;
+                    return None;
                 };
                 let Some(TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
                     last,
                 )) = p.content_changes.pop()
                 else {
-                    return;
+                    return None;
                 };
                 Event::Change {
                     file,
@@ -134,14 +169,21 @@ impl Workspace {
             }
             "textDocument/didClose" => {
                 if serde_json::from_value::<DidCloseTextDocumentParams>(n.params).is_err() {
-                    return;
+                    return None;
                 }
                 Event::Close(file)
             }
-            _ => return,
+            _ => return None,
         };
         // A notification has no reply. A rejected event preserves its prior state.
-        let _ = self.session.apply(event);
+        self.session.apply(event).ok()?;
+        if n.method == "textDocument/didClose" {
+            return slot.take();
+        }
+        if opening.is_some() {
+            *slot = opening;
+        }
+        None
     }
 }
 
