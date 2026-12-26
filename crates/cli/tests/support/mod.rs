@@ -179,7 +179,8 @@ impl Client {
         );
     }
 
-    pub fn finish(mut self) {
+    /// Return all notifications that arrived while waiting for responses.
+    pub fn finish(mut self) -> Vec<Value> {
         let reply = self.request("bye", "shutdown", Value::Null);
         assert_eq!(reply.get("result"), Some(&Value::Null));
         self.notify("exit", Value::Null);
@@ -195,6 +196,7 @@ impl Client {
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
         self.reader.take().unwrap().join().unwrap();
+        std::mem::take(&mut self.notices)
     }
 }
 
