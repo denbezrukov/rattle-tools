@@ -1,4 +1,4 @@
-use crate::{FileId, FileInput, PairInput, TargetId, disk};
+use crate::{FileId, FileInput, PairInput, TargetId, Unavailable, disk};
 use std::fs::File;
 use std::path::Path;
 use std::{fmt, io};
@@ -14,6 +14,20 @@ pub enum PairFile {
 }
 
 impl PairFile {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::Caller => 0,
+            Self::Provider => 1,
+        }
+    }
+
+    fn disk_input(self, source: Result<String, Unavailable>) -> FileInput {
+        match source {
+            Ok(text) => FileInput::available(self.id(), text),
+            Err(reason) => FileInput::unavailable(self.id(), reason),
+        }
+    }
+
     pub fn path(self) -> &'static str {
         match self {
             Self::Caller => "src/lib.rt",
@@ -29,17 +43,39 @@ impl PairFile {
     }
 }
 
-/// Failure to establish the workspace. An unavailable source is recorded
-/// separately on its own input, so it cannot hide errors in the other file.
+/// An invalid workspace or edit. File availability is recorded separately
+/// on each input so that errors in the partner file remain visible.
 #[derive(Debug)]
 pub enum InputError {
     Root(io::Error),
+    AlreadyOpen(PairFile),
+    Closed(PairFile),
+    OutOfOrder {
+        file: PairFile,
+        current: i32,
+        incoming: i32,
+    },
+    RevisionOverflow,
 }
 
 impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Root(err) => write!(f, "Cannot open the selected pair folder ({err})"),
+            Self::AlreadyOpen(file) => write!(f, "{} is already open", file.path()),
+            Self::Closed(file) => write!(f, "{} is closed", file.path()),
+            Self::OutOfOrder {
+                file,
+                current,
+                incoming,
+            } => write!(
+                f,
+                "{} needs a version newer than {current}, received {incoming}",
+                file.path()
+            ),
+            Self::RevisionOverflow => {
+                f.write_str("The editing session has exhausted its revisions")
+            }
         }
     }
 }
@@ -48,6 +84,7 @@ impl std::error::Error for InputError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Root(err) => Some(err),
+            _ => None,
         }
     }
 }
@@ -65,18 +102,18 @@ impl PairRoot {
         Ok(Self { directory })
     }
 
+    pub(crate) fn read_file(&self, file: PairFile) -> FileInput {
+        file.disk_input(disk::read_one(&self.directory, file))
+    }
+
     /// Reopen both inputs. External writers may change one file while the
     /// other is being read. The resulting in-memory pair is immutable.
     pub fn read(&self) -> PairInput {
         let [caller, provider] = disk::read(&self.directory);
-        let input = |file: PairFile, result| match result {
-            Ok(text) => FileInput::available(file.id(), text),
-            Err(reason) => FileInput::unavailable(file.id(), reason),
-        };
         PairInput::new(
             TargetId(1),
-            input(PairFile::Caller, caller),
-            input(PairFile::Provider, provider),
+            PairFile::Caller.disk_input(caller),
+            PairFile::Provider.disk_input(provider),
         )
         .expect("the two fixed roles have distinct IDs")
     }
