@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/core", "crates/host"]
+members = ["crates/core", "crates/host", "crates/cli"]
 resolver = "3"

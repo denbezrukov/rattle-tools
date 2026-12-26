@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "scope": "pair",
+  "checks": "Structure and qualified local specification members",
+  "excludedCapabilities": [
+    "project discovery",
+    "type checking",
+    "proof verification",
+    "lint",
+    "formatting",
+    "edits"
+  ],
+  "offsetEncoding": "utf-8-bytes",
+  "inputs": {
+    "discovered": 2,
+    "eligible": 2,
+    "examined": 1,
+    "excluded": 0,
+    "blocked": 1
+  },
+  "coverage": {
+    "complete": false,
+    "passes": [
+      {
+        "path": "src/lib.rt",
+        "pass": "input",
+        "status": "complete"
+      },
+      {
+        "path": "specs/Lib.antt",
+        "pass": "input",
+        "status": "unavailable",
+        "reason": "missing"
+      },
+      {
+        "path": "src/lib.rt",
+        "pass": "syntax",
+        "status": "complete"
+      },
+      {
+        "path": "src/lib.rt",
+        "pass": "bodies",
+        "status": "invalidSource"
+      },
+      {
+        "path": "specs/Lib.antt",
+        "pass": "exports",
+        "status": "unavailable",
+        "reason": "missing"
+      },
+      {
+        "path": "src/lib.rt",
+        "pass": "references",
+        "status": "unavailable",
+        "reason": "missing"
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "path": "specs/Lib.antt",
+      "start": 0,
+      "end": 0,
+      "code": "scope.unavailable",
+      "severity": "error",
+      "message": "The selected file is missing",
+      "origin": "input",
+      "relatedTargets": [],
+      "edits": []
+    },
+    {
+      "path": "src/lib.rt",
+      "start": 634,
+      "end": 635,
+      "code": "syntax.expectedExpression",
+      "severity": "error",
+      "message": "Expected an argument before this comma",
+      "origin": "bodies",
+      "relatedTargets": [],
+      "edits": []
+    }
+  ]
+}
