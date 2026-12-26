@@ -1,5 +1,33 @@
 use crate::Span;
 
+/// A file was selected but its contents were not available to this analysis.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unavailable {
+    Missing,
+    Denied,
+    OutsideRoot,
+    NotRegular,
+    Aliased,
+    InvalidUtf8,
+    TooLarge,
+    Io,
+}
+
+impl Unavailable {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "The selected file is missing",
+            Self::Denied => "Permission to read the selected file was denied",
+            Self::OutsideRoot => "The selected path is outside the authorized folder",
+            Self::NotRegular => "The selected path does not identify a regular file",
+            Self::Aliased => "A link or alias prevents a unique input selection",
+            Self::InvalidUtf8 => "The selected file is not valid UTF-8",
+            Self::TooLarge => "The selected file exceeds the input size limit",
+            Self::Io => "The selected file could not be read",
+        }
+    }
+}
+
 /// A finding relative to one immutable input. Pair analysis supplies file identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
@@ -39,6 +67,9 @@ pub enum DiagnosticCause {
     InvalidLayout,
     InvalidDelimiter,
     UnsupportedExport,
+    Unavailable(Unavailable),
+    MissingMember,
+    AmbiguousMember,
 }
 
 impl DiagnosticCause {
@@ -93,6 +124,15 @@ impl DiagnosticCause {
             Self::UnsupportedExport => (
                 "scope.unsupported",
                 "This declaration may provide additional public names",
+            ),
+            Self::Unavailable(reason) => ("scope.unavailable", reason.message()),
+            Self::MissingMember => (
+                "spec.missingMember",
+                "No public specification member with this name",
+            ),
+            Self::AmbiguousMember => (
+                "spec.ambiguousMember",
+                "More than one public signature has this name",
             ),
             Self::SourceTooLarge => ("resource.limit", "Source exceeds the 32-bit byte range"),
         };
