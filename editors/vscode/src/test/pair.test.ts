@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import * as v from "vscode";
+import { installedExecutable } from "../extension";
 
 const tools = process.env.RATTLE_TEST_TOOLS!;
 const order = process.env.RATTLE_TEST_ORDER;
@@ -145,7 +146,53 @@ export async function oneClientForBothLanguages() {
   console.log("oneClientForBothLanguages passed", order, sent.length, "client messages");
 }
 
+function checkInstallationPaths() {
+  // Exercise the real decision without launching anything or changing settings.
+  const dir = fs.mkdtempSync(join(tools, "paths-"));
+  const project = join(dir, "pair");
+  const bin = join(dir, "private tools λ");
+  fs.mkdirSync(project);
+  fs.mkdirSync(bin);
+  const external = join(bin, "rattle tools");
+  const local = join(project, "rattle tools");
+  const linked = join(dir, "shared");
+  for (const file of [external, local, join(dir, "replacement-\ufffd")]) {
+    fs.writeFileSync(file, "", { flag: "wx", mode: 0o700 });
+  }
+  fs.symlinkSync(project, join(dir, "alias"));
+  fs.symlinkSync(bin, join(project, "bin"));
+  fs.symlinkSync(join(project, "bin"), join(dir, "redirect"));
+  fs.symlinkSync(external, join(dir, "shortcut"));
+  fs.linkSync(local, linked);
+  fs.writeFileSync(join(project, "only"), "", { flag: "wx", mode: 0o700 });
+  fs.writeFileSync(join(bin, "data"), "", { flag: "wx", mode: 0o600 });
+
+  assert.equal(installedExecutable(project, external), external);
+  assert.equal(installedExecutable(join(dir, "alias"), external), external);
+  const refused: Record<string, unknown> = {
+    unset: undefined,
+    relative: "rattle tools",
+    absent: join(dir, "missing"),
+    directory: bin,
+    inert: join(bin, "data"),
+    project: join(project, "only"),
+    alias: join(dir, "alias", "rattle tools"),
+    indirect: join(dir, "alias", "bin", "rattle tools"),
+    redirect: join(dir, "redirect", "rattle tools"),
+    symlink: join(dir, "shortcut"),
+    noncanonical: bin + "/../private tools λ/rattle tools",
+    lossy: join(dir, "replacement-\ud800"),
+    hardlink: linked,
+  };
+  const accepted = Object.keys(refused).filter(key =>
+    installedExecutable(project, refused[key]) !== undefined);
+  assert.deepEqual(accepted, [], "Unexpected server paths");
+  assert.equal(installedExecutable(join(dir, "alias"), join(project, "only")), undefined);
+  assert.equal(installedExecutable(project, external), external);
+}
+
 export async function trustedExecutableOnly() {
+  checkInstallationPaths();
   assert.equal(workspace.isTrusted, order !== "restricted");
   const log = join(tools, "launch");
   if (order === "restricted") {
