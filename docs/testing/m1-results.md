@@ -1,14 +1,120 @@
 # M1 editor results
 
-**M1 remains open.** On 27 December 2026, the server waited for Zed
-to restore both open files in all 200 paired restart trials. Zed still
-inserted obsolete suggestions and gave no warning when completion
-support was missing. Trusted projects can override the launch command.
-Native IntelliJ IDEA and all three macOS arm64 trials remain unverified.
+**M1 remains open.** On Linux x86-64, VS Code handled the two-file
+workflow. Zed can still apply stale suggestions, silently lose completion
+support and use a command selected by a trusted project. Native IntelliJ
+IDEA, all three macOS arm64 editor trials, native timing and human
+sign-off remain outstanding.
+
+## Zed launch settings
+
+The 27 December 2026 trial used the merge of [PR #30](https://github.com/denbezrukov/rattle-tools/pull/30)
+at [`398ef662f8a8a47719a168c2eec9f6ee599ce83f`](https://github.com/denbezrukov/rattle-tools/tree/398ef662f8a8a47719a168c2eec9f6ee599ce83f).
+Use only the [private profile](../../editors/zed/README.md#use-only-the-private-profile)
+with its inspected sample. Leave `lsp.rattle-tools.binary` unset.
+
+When Zed asks for a command, the extension now refuses an explicit path,
+arguments other than `lsp --pair`, extra environment variables and
+unreadable settings. It sees only the settings at that instant. A trusted
+project can select an executable and bypass this check entirely.
+
+We tested seven settings in both opening orders on Stable 1.33.0 (403)
+and Preview 1.34.0 (404). The extension refused all 16 conflicting
+settings and kept the expected command in the other 12 cases. With the
+earlier extension, Stable attempted all five conflicting launches we
+tested. These 28 new and eight earlier trials used disposable user
+settings with the executable absent. No command ran. Separately, both
+channels recovered navigation after we removed a conflict and restored
+the approved executable.
+
+### Unsaved edits and restarts
+
+- **Move and rename.** On each channel we opened the pair in both orders,
+  moved the declaration down one line and shifted the second call. Both
+  calls found the new line. Renaming only the declaration to `greater`
+  produced two errors and no target. After updating the caller we could
+  jump to `greater`. With the first call back on `larger` and the second
+  reduced to `specs.`, a fresh suggestion inserted `greater` at the second
+  call. The first call still had a missing-member error. Undo restored
+  both texts. The four runs recorded 44 exact selections, eight
+  expected misses and four insertions. All sent `shutdown`. None recorded
+  a complete relay stop.
+- **Restart.** We removed `larger` from the provider without saving.
+  Each channel repeated 50 paired restarts per opening order.
+  Ten per order delayed the second open at least 650 ms. The server sent no
+  caller reports before both opens. All 200 trials returned both errors
+  and no target. All 200 early shortcuts needed a retry. With just the
+  caller open, each build found the saved definition on line 8. Of 100
+  paired restarts per channel, 38 on Stable and 30 on Preview recorded a
+  forwarded `exit` and a successful server wait. The [ordering limits](#zed-restart-fix)
+  still apply.
+- **Completion.** In 14 Stable trials, Zed inserted four obsolete
+  suggestions after background edits. With automatic completion off, two
+  delayed suggestions replaced a newer prefix. One matching suggestion
+  was dismissed, so its safety is unknown. Press Escape and request
+  fresh suggestions after changing either file. On both builds the
+  [Server Info check](#remaining-zed-failures) exposed a missing
+  `completionProvider` without an automatic warning.
+
+### Integrated Linux checks
+
+| Client | Recorded scope | Results |
+| --- | --- | --- |
+| VS Code 1.151.1 | 231 captured connections, 4 direct launches | Across 100 cases we saw 16 insertions with undo and no stale insertion. In 100 restarts, five early clears reached the adapter. None appeared in the observed diagnostic events. |
+| Zed Stable | 23 captured connections, 1 direct launch | Selected `larger`. Four discards restored navigation. Two windows returned 100 exact targets and 100 expected misses. |
+| IntelliJ IDEA 2026.1.4 | 1,135 JVM harness sessions, 0 IDE sessions | The harness caught seven deliberate faults. Gradle could not run `test`, `buildPlugin` or `runIde` without the SDK. |
+
+Of the 23 Stable captures, four recorded a complete stop, three an
+incomplete stop and 16 no stop record. All 23 sent `shutdown`. Seven
+sent `exit` and the relay forwarded it five times.
+The four move and rename sessions, four Server Info checks, 16 startup
+sessions and 200 paired restarts are separate. The Stable caller-only
+control appears in both the integration and restart archives. Count it once.
+
+The workspace passed 256 tests in each of debug and release, formatting,
+Clippy, rustdoc and an Apple arm64 compilation check. No Mac binary ran.
+All [six CLI cases](#workspace-and-cli) matched twice. The core had no
+normal dependencies. In six serial runs, 6,000 warm measurements gave
+these median p95s in microseconds. The same build varied by over 10% in
+25 of 30 comparisons on this [shared Linux host](#timing-on-linux).
+
+| Engine | Definition | Completion | Break | Remove | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| library | 106.4 | 120.1 | 99.7 | 117.9 | 122.2 |
+| stdio | 703.2 | 703.2 | 693.2 | 583.5 | 642.3 |
+
+### PR #30 build and private evidence
+
+The Git tree was `e411dab5dc2c142fe41a698e277e649d57fbd0c5`.
+Rebuilding from the merge reproduced the reviewed server and all three
+Zed Wasm files from [the reviewed head](https://github.com/denbezrukov/rattle-tools/commit/95d3b7e32c3c02aee3742272d99f304e34ad6696).
+All 242 names, uncompressed contents and file attributes matched the
+[corrected VSIX](https://github.com/denbezrukov/rattle-tools/pull/24). The rebuilt ZIP has
+a different digest. Its timestamps and entry order changed. Verify each
+SHA-256 before extraction.
+
+```text
+c59265c754cb25f22d75e5a117589af7e0ed8de941252462b57040e7d9f97520  rattle-tools
+47187613dee56569a4e9747ecd6c60879488b171e5ffe1a1d259971dcfef6fd6  extension.wasm
+3c2d6aee192e5ebe1ec5f9edb96e6c0643e41e9760d14301cbb80461ff8518e0  rebuilt VSIX
+61cd9367486e3bc4405e8ccf3c87909a0e646563a613412ee7023d70468f124f  rattle-tools-zed-95d3b7e.zip
+8fa312430403aa5919bff44a3d08014049cd50af9d672383edab827feb9cc751  rattle-tools-zed-startup-95d3b7e.zip
+fcec56e20e0de11b48778493dd57293527b52933859483b7aafb209fcd04c1c8  rattle-tools-zed-restarts-95d3b7e.zip
+a45ede88d8d2cdbda02e5b50a047469fcb0234ae97306c4eb41e96ac7c10802e  rattle-tools-integration-398ef66.zip
+```
+
+With Python 3.11 or newer, run these checks inside the corresponding
+extracted folders. They verify the records, including the failures.
+
+| Archive | Commands |
+| --- | --- |
+| Zed startup | `python3 -I -B verify.py` and `python3 -I -B controls.py .` |
+| Zed restarts | `python3 -I -B verify.py stable` and `python3 -I -B verify.py preview` |
+| Integration | `python3 -I -B verify.py --controls` |
 
 ## Zed restart fix
 
-The current Linux trial used [`f35c2849cb9134de5bca4737ae738a3b49996477`](https://github.com/denbezrukov/rattle-tools/tree/f35c2849cb9134de5bca4737ae738a3b49996477)
+The Linux trial for PR #28 used [`f35c2849cb9134de5bca4737ae738a3b49996477`](https://github.com/denbezrukov/rattle-tools/tree/f35c2849cb9134de5bca4737ae738a3b49996477)
 from [PR #28](https://github.com/denbezrukov/rattle-tools/pull/28).
 When the caller opened first, the server could briefly report a clean
 caller while Zed was restoring unsaved changes to the specification.
@@ -92,7 +198,7 @@ workload on a shared host.
 | library | 112.6 | 85.8 | 106.0 | 109.1 | 101.3 |
 | stdio | 622.9 | 559.2 | 602.7 | 529.3 | 525.7 |
 
-### Current build and private evidence
+### PR #28 build and private evidence
 
 The Git tree was `8b401597d3e0e2d85ce63f93070477705997185a`.
 The release server, rebuilt VSIX and private archives have these SHA-256
