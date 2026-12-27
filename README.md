@@ -1,14 +1,50 @@
 # Rattle Tools
 
-An independent developer toolchain for [Rattle and AnTT](https://github.com/anthropics/rattle), starting with a shared Rust engine, a command-line interface, and editor support for VS Code, IntelliJ IDEA, and Zed.
+Rattle Tools connects a [Rattle](https://github.com/anthropics/rattle)
+contract to its AnTT specification. The command line and three development
+plugins share a Rust engine. This pilot checks the structure of one explicit
+pair of files and resolves qualified references to local specification
+members. It does no project discovery, type checking or proof verification.
 
-**Status — engineering pilot.** The [M0 checks](docs/factory/README.md) run locally. The [Rust core](crates/core/src/text.rs) has checked byte spans and the [first two fixture files](fixtures/m1/a). The editor plugins are still planned. There is no release to install.
+**M1 remains open.** There is no public release. The
+[editor results](docs/testing/m1-results.md) cover Linux x86-64.
+The required macOS arm64 editor trials and timing baseline are still pending.
 
-## The first workflow
+## Check the sample
 
-Open a Rattle project without installing the compiler, Bazel, or AnTT. Follow [`specs.larger` in a Rattle contract](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate/a/src/lib.rt#L25-L28) to [its AnTT definition](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/programs/separate/a/specs/Lib.antt#L8-L9). Edit the specification and see completion and diagnostics update in the caller before saving.
+This example was tested on Linux x86-64. Pair loading requires Unix.
+Use [Rust 1.100.1](rust-toolchain.toml) and a native linker. From the
+repository root, run `cargo fetch --locked` while connected to stage
+the dependencies. Then disconnect and run
 
-The same analysis should power editor navigation, linting, formatting, and CI checks. Formal verification will be a separate, optional integration.
+```sh
+cargo run --quiet --locked --offline --release -p rattle-tools --bin rattle-tools -- \
+    check --pair --workspace fixtures/m1/a --json
+```
+
+For the original [pair](fixtures/m1/a), expect exit code 0 and JSON
+with `"scope": "pair"` and `"diagnostics": []`. The command reads from disk.
+It cannot see unsaved changes in an editor.
+
+## Try an editor
+
+Start with VS Code on Linux. Follow the setup guide for your editor.
+Use a fresh profile, a disposable copy of the sample and a matching
+server built from the same checkout. Keep Auto Save off.
+
+| Setup guide | What the Linux trials showed |
+| --- | --- |
+| [VS Code](editors/vscode/README.md) | Navigation, completion and live diagnostics worked. Use the [corrected extension](https://github.com/denbezrukov/rattle-tools/pull/24) in an empty extensions directory. Discard the earlier VSIX from `d7eb458`. Both display `0.1.0`. |
+| [Zed](editors/zed/README.md) | Use only the inspected sample in its private profile. Zed accepted stale completions. In 15 of 100 restarts the server sent an early diagnostic clear. Its visibility in the UI is unknown. Zed gave no warning when the server omitted completion support. A trusted project can override the server command. |
+| [IntelliJ IDEA](editors/intellij/README.md) | The Kotlin adapter ran in a JVM harness. The native IDEA build, installation and UI remain unverified. |
+
+On line 26 of [the caller](fixtures/m1/a/src/lib.rt#L26), use **Go to Definition**
+on `larger`. The target is the declaration on line 8 of
+[the specification](fixtures/m1/a/specs/Lib.antt#L8).
+In your copy, delete lines 8 and 9 of the specification without saving.
+Look for two errors on caller lines 16 and 26. Undo to clear them.
+The [editor test procedure](docs/testing/m1-editors.md) covers completion,
+discard, restart and delayed replies.
 
 ## Project plan
 
