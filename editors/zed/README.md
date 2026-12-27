@@ -41,11 +41,24 @@ restore the target. For a suggestion, replace `specs.larger x y }` on
 line 26 with `specs.}`. With the caret after the dot, request completions.
 Accepting the current suggestion should insert just `larger`.
 
-**After changing either file, press Escape and request completions again.**
-Zed can still accept an obsolete item after a background change in the
-other file. With automatic completions off, a delayed item can even replace
-a new prefix. Keep automatic completion on. The menu reminder is only a
-label. Zed’s [extension API](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/wit/since_v0.6.0/extension.wit)
+### Refresh an open suggestion
+
+**After changing either file or restarting the server, press Ctrl+Space
+and wait for the new list.** Check the name before accepting it. Pressing
+Enter while the list is closed can insert a newline.
+
+In a new trial profile, Ctrl+Space dismisses a visible completion menu
+in a full `.rt` editor before asking for suggestions again. The rule
+in `profile/config/keymap.json` applies to any completion in that view.
+It leaves other file types and existing profiles alone. If you have an
+older profile or your system captures Ctrl+Space, press Escape and run
+**Show Completions** from the command palette.
+
+Zed can still insert an obsolete item if you accept it directly after a
+background edit or restart. Another edit can also invalidate the new list.
+Keep automatic completion on. With it off, a delayed item can replace a
+new prefix. The reminder next to the name is only a label.
+Zed’s [extension API](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/wit/since_v0.6.0/extension.wit)
 has no hook to reject a visible item before insertion.
 
 ## Use only the private profile

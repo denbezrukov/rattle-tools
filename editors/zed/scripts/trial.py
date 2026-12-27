@@ -12,6 +12,13 @@ import sys
 PACKAGE = Path(__file__).resolve().parent
 SOURCES = ("src/lib.rt", "specs/Lib.antt")
 
+# A second request alone leaves the old item selectable. Zed dispatches the
+# repeated Ctrl+Space to the next binding, normally Show Completions.
+KEYMAP = [{
+    "context": "Editor && mode == full && extension == rt && showing_completions",
+    "bindings": {"ctrl-space": ["workspace::SendKeystrokes", "escape ctrl-space"]},
+}]
+
 SETTINGS = {
     "auto_update": False,
     "granted_extension_capabilities": [],
@@ -113,10 +120,10 @@ def main():
     launcher.chmod(0o700)
     (work / "pair.txt").write_text(f"{pair}\n{launcher}\n", encoding="utf-8")
     (work / "server.txt").write_text(f"{server}\n", encoding="utf-8")
-    (profile / "config").mkdir()
-    (profile / "config/settings.json").write_text(
-        json.dumps(SETTINGS, indent=2) + "\n", encoding="utf-8",
-    )
+    config = profile / "config"
+    config.mkdir()
+    for name, value in (("settings.json", SETTINGS), ("keymap.json", KEYMAP)):
+        (config / name).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
     print("Review the two files before granting trust. Open only this pair in this profile.")
     print(shlex.join(["zed", "--user-data-dir", str(profile), "--new", str(pair)]))
 
