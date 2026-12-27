@@ -58,10 +58,12 @@ Retest the order on new editor builds.
 
 The server rebuilt from the merge matched the reviewed executable byte
 for byte. The adapters, grammars, fixtures, lockfile and policy match
-the [earlier builds](#builds). All 242 VSIX entries and their attributes
-matched. The [original editor matrix](#editor-matrix) identifies each
-adapter. The table below counts captured connections separately from
-direct launches.
+the [earlier builds](#builds). The rebuilt VSIX has a different hash.
+All 242 names, contents and ZIP file attributes matched both earlier
+packages. The timestamps and entry order changed.
+
+The [original editor matrix](#editor-matrix) identifies each adapter.
+The table counts captured connections separately from direct launches.
 
 | Client | Sessions | Navigation and diagnostics | Completion and delayed edits | Recovery and restart |
 | --- | --- | --- | --- | --- |
