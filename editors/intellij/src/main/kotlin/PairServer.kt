@@ -299,7 +299,8 @@ internal class PairDescriptor(project: Project, private val root: VirtualFile) :
             val revision = project.session().revision.get()
             val caller = buffer(active, Member.CALLER) ?: return false
             val provider = buffer(active, Member.PROVIDER)
-            if (!reports.ready(caller, provider)) return false
+            // IDEA suppresses word completion as soon as we accept the request.
+            if (!reports.canComplete(parameters.editor.document, caller, provider)) return false
             requests[parameters] = Request(revision, caller, provider)
             return true
         }
