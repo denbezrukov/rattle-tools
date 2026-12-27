@@ -97,6 +97,20 @@ fn serve<W: Write>(transport: Transport<W>, workers: Sender<Job>) -> io::Result<
             Some(Incoming::Request(request)) => {
                 dispatch.request(&mut state, request, &mut output)?
             }
+            Some(Incoming::Response(response)) => {
+                if let State::Connected {
+                    workspace,
+                    ready: true,
+                } = &mut state
+                    && let Err(message) = workspace.confirm_replay(response)
+                {
+                    Message::Notification(Notification::new(
+                        "window/showMessage".into(),
+                        serde_json::json!({"type":2,"message":message}),
+                    ))
+                    .write(&mut output)?;
+                }
+            }
             Some(Incoming::Notification(n)) => {
                 if n.method == "exit" && no_params(&n.params) {
                     return Ok(if matches!(state, State::Shutdown) {
@@ -120,6 +134,12 @@ fn serve<W: Write>(transport: Transport<W>, workers: Sender<Job>) -> io::Result<
             ready: true,
         } = &mut state
         {
+            if let Some(request) = workspace.replay_request() {
+                Message::Request(request).write(&mut output)?;
+            }
+            if workspace.replaying() {
+                continue;
+            }
             diagnostics::check_provider(workspace, &mut dispatch.warned, &mut output)?;
             dispatch.background(workspace)?;
         }
@@ -216,6 +236,15 @@ impl Dispatch {
             Ok(None) => return reply(out, Response::new_ok(request.id, Value::Null)),
             Ok(Some(q)) => q,
         };
+        if ws.replaying() {
+            return reply(
+                out,
+                error(
+                    ErrorCode::RequestFailed,
+                    "Waiting for Zed to restore open files. Retry when ready.",
+                ),
+            );
+        }
         if self.queries >= FOREGROUND {
             return reply(
                 out,

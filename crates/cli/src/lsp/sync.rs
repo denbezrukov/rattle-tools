@@ -1,5 +1,5 @@
 //! Select one local pair and map only those two client URIs to host events.
-use lsp_server::Notification;
+use lsp_server::{Notification, Request, RequestId, Response};
 use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
     InitializeParams, TextDocumentContentChangeEvent,
@@ -14,8 +14,25 @@ const ROOT_REQUIRED: &str = "Select one local file workspace for the Rattle pair
 const INVALID_ROOT: &str =
     "Use an absolute local file URI without dot segments, queries or fragments.";
 
+// Zed 1.33 queues the existing buffers in one foreground update. Its
+// workspaceFolders handler runs on that same executor, so a response to a
+// request sent after the first open follows the batch on the stdio stream.
+// LSP alone makes no such guarantee. Never use a timer to infer a closed peer.
+enum Replay {
+    FirstOpen,
+    AwaitingFolders,
+    Unconfirmed,
+    Ready,
+}
+
+// At most one server request per stdio session, in its own ID namespace.
+fn replay_id() -> RequestId {
+    "rattle-tools/zed-replay".to_owned().into()
+}
+
 pub(super) struct Workspace {
     root: PathBuf,
+    replay: Replay,
     pub session: Session,
     pub data_support: bool,
     caller_uri: Option<String>,
@@ -75,12 +92,59 @@ impl Workspace {
         Ok(Self {
             root,
             session: Session::new(pair),
+            replay: if params.pointer("/clientInfo/name").and_then(Value::as_str) == Some("Zed")
+                && params.pointer("/capabilities/workspace/workspaceFolders")
+                    == Some(&Value::Bool(true))
+            {
+                Replay::FirstOpen
+            } else {
+                Replay::Ready
+            },
             data_support: params
                 .pointer("/capabilities/textDocument/publishDiagnostics/dataSupport")
                 == Some(&Value::Bool(true)),
             caller_uri: None,
             provider_uri: None,
         })
+    }
+
+    pub fn replaying(&self) -> bool {
+        !matches!(self.replay, Replay::Ready)
+    }
+
+    pub fn replay_request(&mut self) -> Option<Request> {
+        if matches!(self.replay, Replay::FirstOpen)
+            && (self.caller_uri.is_some() || self.provider_uri.is_some())
+        {
+            self.replay = Replay::AwaitingFolders;
+            return Some(Request::new(
+                replay_id(),
+                "workspace/workspaceFolders".into(),
+                (),
+            ));
+        }
+        None
+    }
+
+    pub fn confirm_replay(&mut self, response: Response) -> Result<(), &'static str> {
+        if !matches!(self.replay, Replay::AwaitingFolders) || response.id != replay_id() {
+            return Ok(());
+        }
+        // Only compare with the already selected root. A response never
+        // selects a new workspace or grants additional filesystem access.
+        if let Ok(Value::Array(folders)) = response.response_result
+            && let [folder] = folders.as_slice()
+            && folder["name"].is_string()
+            && folder["uri"].as_str().and_then(local_path).as_ref() == Some(&self.root)
+        {
+            self.replay = Replay::Ready;
+            Ok(())
+        } else {
+            self.replay = Replay::Unconfirmed;
+            Err(
+                "Could not confirm the Zed workspace. Open both pair files or restart the language server.",
+            )
+        }
     }
 
     pub fn file(&self, uri: &str) -> Option<PairFile> {
@@ -182,6 +246,9 @@ impl Workspace {
         }
         if opening.is_some() {
             *slot = opening;
+            if self.caller_uri.is_some() && self.provider_uri.is_some() {
+                self.replay = Replay::Ready;
+            }
         }
         None
     }

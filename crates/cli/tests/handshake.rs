@@ -288,3 +288,148 @@ fn positional_arrays_cannot_claim_a_workspace() {
     c.notify("initialized", json!({}));
     c.finish();
 }
+
+fn replay_client(pair: &Pair, name: &str, folders: bool) -> Client {
+    let mut c = Client::spawn();
+    let init = c.request(
+        "init",
+        "initialize",
+        json!({
+            "processId":null,"clientInfo":{"name":name},
+            "capabilities":{"workspace":{"workspaceFolders":folders}},
+            "workspaceFolders":[{"name":"pair","uri":pair.uri("")}]
+        }),
+    );
+    assert!(init["result"].is_object(), "{init}");
+    c.notify("initialized", json!({}));
+    c
+}
+
+fn replay_request(c: &Client) -> Value {
+    let req = c.recv();
+    assert_eq!(req["method"], "workspace/workspaceFolders", "{req}");
+    assert!(req["params"].is_null());
+    assert!(req["id"].is_string());
+    req["id"].clone()
+}
+
+fn replay_query(c: &mut Client, pair: &Pair, method: &str) -> Value {
+    c.request(
+        "query",
+        method,
+        json!({
+            "textDocument":{"uri":pair.uri(CALLER)},"position":{"line":25,"character":31}
+        }),
+    )
+}
+
+#[test]
+fn zed_replay_waits_for_unsaved_peer_in_either_order() {
+    let pair = Pair::new();
+    let removed = SPEC.split_once("abbrev pub").unwrap().0;
+    for (first, second) in [
+        ((CALLER, BASE), (PROVIDER, removed)),
+        ((PROVIDER, removed), (CALLER, BASE)),
+    ] {
+        let mut c = replay_client(&pair, "Zed", true);
+        c.open(&pair, "src/lib.rs", "unrelated", 0);
+        c.open(&pair, first.0, first.1, 0);
+        let id = replay_request(&c);
+        c.send(json!({"jsonrpc":"2.0","id":"other","result":[{"name":"pair","uri":pair.uri("")}]}));
+        for method in ["textDocument/definition", "textDocument/completion"] {
+            let refused = replay_query(&mut c, &pair, method);
+            assert_eq!(refused["error"]["code"], -32803, "{refused}");
+        }
+        assert!(c.notices.is_empty());
+        // No round trip is needed once both buffers are live.
+        c.open(&pair, second.0, second.1, 0);
+        for (file, count) in [(PROVIDER, 0), (CALLER, 2)] {
+            let msg = c.recv();
+            assert_eq!(msg["method"], "textDocument/publishDiagnostics");
+            assert_eq!(msg["params"]["uri"], pair.uri(file));
+            assert_eq!(
+                msg["params"]["diagnostics"].as_array().unwrap().len(),
+                count
+            );
+        }
+        c.send(json!({"jsonrpc":"2.0","id":id,"result":null}));
+        let answer = replay_query(&mut c, &pair, "textDocument/definition");
+        assert_eq!(answer.get("result"), Some(&Value::Null));
+        assert!(c.finish().is_empty());
+    }
+}
+
+#[test]
+fn zed_replay_confirms_the_closed_provider_and_latest_caller() {
+    let pair = Pair::new();
+    let mut c = replay_client(&pair, "Zed", true);
+    c.open(&pair, CALLER, "unsaved draft", 0);
+    let id = replay_request(&c);
+    c.change(&pair, CALLER, BASE, 1);
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":[{"name":"pair","uri":pair.uri("")}]}));
+    let report = c.recv();
+    assert_eq!(report["method"], "textDocument/publishDiagnostics");
+    assert_eq!(report["params"]["uri"], pair.uri(CALLER));
+    assert_eq!(report["params"]["version"], 1);
+    assert_eq!(report["params"]["diagnostics"], json!([]));
+    let answer = replay_query(&mut c, &pair, "textDocument/definition");
+    assert_eq!(answer["result"]["uri"], pair.uri(PROVIDER));
+    assert_eq!(
+        answer["result"]["range"]["start"],
+        json!({"line":7,"character":11})
+    );
+    assert!(c.finish().is_empty());
+}
+
+#[test]
+fn zed_replay_rejects_mismatched_folders_until_both_files_open() {
+    let pair = Pair::new();
+    let mut c = replay_client(&pair, "Zed", true);
+    c.open(&pair, CALLER, BASE, 0);
+    let id = replay_request(&c);
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":[{"name":"other","uri":pair.uri("src")}]}));
+    let warning = c.recv();
+    assert_eq!(warning["method"], "window/showMessage");
+    assert!(
+        warning["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("both")
+    );
+    // A duplicate success cannot overwrite a failed confirmation.
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":[{"name":"pair","uri":pair.uri("")}]}));
+    let answer = replay_query(&mut c, &pair, "textDocument/definition");
+    assert_eq!(answer["error"]["code"], -32803);
+    assert!(c.notices.is_empty());
+    c.open(&pair, PROVIDER, SPEC, 0);
+    let answer = replay_query(&mut c, &pair, "textDocument/definition");
+    assert_eq!(answer["result"]["uri"], pair.uri(PROVIDER));
+    c.finish();
+}
+
+#[test]
+fn zed_replay_ignores_invalid_envelopes_and_allows_shutdown() {
+    let pair = Pair::new();
+    let mut c = replay_client(&pair, "Zed", true);
+    c.open(&pair, CALLER, BASE, 0);
+    let id = replay_request(&c);
+    let folders = json!([{"name":"pair","uri":pair.uri("")}]);
+    c.send(json!({"id":id,"result":folders}));
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":folders,"error":null}));
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":folders,"params":{}}));
+    let answer = replay_query(&mut c, &pair, "textDocument/definition");
+    assert_eq!(answer["error"]["code"], -32803);
+    assert!(c.finish().is_empty());
+}
+
+#[test]
+fn zed_replay_requires_negotiated_support() {
+    let pair = Pair::new();
+    for (name, folders) in [("Zed", false), ("other", true)] {
+        let mut c = replay_client(&pair, name, folders);
+        c.open(&pair, CALLER, BASE, 0);
+        let answer = replay_query(&mut c, &pair, "textDocument/definition");
+        assert_eq!(answer["result"]["uri"], pair.uri(PROVIDER));
+        c.finish();
+    }
+}
