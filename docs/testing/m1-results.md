@@ -1,18 +1,123 @@
 # M1 editor results
 
-**M1 remains open.** On 27 December 2026, VS Code and Zed both followed
-`specs.larger` from line 26 of the Rattle caller to line 8 of the AnTT
-provider. Zed also inserted six obsolete suggestions. The IntelliJ adapter
-ran in a JVM harness. Its native build, installation and UI remain unverified.
-The product trials cover one explicit pair. They make no claim about project-wide
-navigation or proof checking.
+**M1 remains open.** On 27 December 2026, the server waited for Zed
+to restore both open files in all 200 paired restart trials. Zed still
+inserted obsolete suggestions and gave no warning when completion
+support was missing. Trusted projects can override the launch command.
+Native IntelliJ IDEA and all three macOS arm64 trials remain unverified.
 
-The tested product is [`0d659969ecd97a412409d44a86f5aa88fe94c508`](https://github.com/denbezrukov/rattle-tools/tree/0d659969ecd97a412409d44a86f5aa88fe94c508),
-after the [VS Code correction](https://github.com/denbezrukov/rattle-tools/pull/24). Use the corrected
-VSIX in a fresh profile with an empty extensions directory. Discard the
-earlier development VSIX at `d7eb458`. Both versions display `0.1.0`.
+## Zed restart fix
+
+The current Linux trial used [`f35c2849cb9134de5bca4737ae738a3b49996477`](https://github.com/denbezrukov/rattle-tools/tree/f35c2849cb9134de5bca4737ae738a3b49996477)
+from [PR #28](https://github.com/denbezrukov/rattle-tools/pull/28).
+When the caller opened first, the server could briefly report a clean
+caller while Zed was restoring unsaved changes to the specification.
+The [original trial](#zed) recorded 15 false clears in 100 restarts.
+
+Each channel reopened both files 50 times in each order. The unsaved
+specification lacked `larger`. Ten restarts per order held the second
+open for at least 650 ms. All 200 trials produced both missing-member
+errors and no definition. With only the caller open, each build found
+the saved target on line 8 before the specification opened.
+
+| Stock Linux x86-64 build | Paired restarts | Caller reports before both opens | Complete relay stops in paired restarts |
+| --- | ---: | ---: | ---: |
+| [Zed 1.33.0 Stable 403](https://github.com/zed-industries/zed/tree/3b41dc26161f439597e42a189131869c46775d8c) | 100 | 0 | 37 |
+| [Zed 1.34.0 Preview 404](https://github.com/zed-industries/zed/tree/2e0f5ba9d5d3fadcd7470c37b5d102c14088e656) | 100 | 0 | 40 |
+
+Every navigation attempt during startup needed a retry. The first
+definition request reached the server after both opens. These traces
+cannot tell us whether the editor briefly cleared its own display.
+All paired trials sent `shutdown`. A complete stop also required
+`exit` and a successful server wait.
+
+The [server](../../crates/cli/src/lsp/sync.rs) waits for both files
+or a matching `workspace/workspaceFolders` response after the first open.
+The two tested Zed builds queue the existing buffers before that reply.
+LSP makes no general ordering guarantee. Sending the reply ahead of a
+later second open in a separate protocol test reproduced a false clear.
+Retest the order on new editor builds.
+
+### Remaining Zed failures
+
+- **Stale edits.** Repeating the [14 completion and delayed-edit trials](#zed)
+  produced four obsolete background insertions and two replacements of a newer prefix.
+  Press Escape and request again after either file changes.
+- **Launch settings.** Use only the [private profile](../../editors/zed/README.md)
+  and its inspected pair. A trusted project can override the command.
+- **Missing completion support.** In both channels, open
+  **dev: Open Language Server Logs**, select **rattle-tools**, then
+  switch **Server Logs** to **Server Info**. Check for version `0.1.0`,
+  `definitionProvider` and a dot in `completionProvider.triggerCharacters`.
+  Removing completion support from the startup reply removed that field
+  from the panel. Navigation worked in all four checks. Restore the
+  matching server and restart it. Keep Server Info private because it
+  can contain environment variables.
+
+### Linux recheck
+
+The server rebuilt from the merge matched the reviewed executable byte
+for byte. The adapters, grammars, fixtures, lockfile and policy match
+the [earlier builds](#builds). All 242 VSIX entries and their attributes
+matched. The [original editor matrix](#editor-matrix) identifies each
+adapter. The table below counts captured connections separately from
+direct launches.
+
+| Client | Sessions | Navigation and diagnostics | Completion and delayed edits | Recovery and restart |
+| --- | --- | --- | --- | --- |
+| VS Code 1.151.1 | 231 captured, 4 direct | Line 8, column 12. Both errors, then clear. | 16 inserted and undone. No stale insertion observed in 100 cases. | 50 observed discards. Seven early clears on the wire, none in the observed diagnostic events over 100 restarts. |
+| Zed 1.33.0 | 23 captured, 1 direct | Selected `larger`. Two windows gave 200 correct decisions. | Current insertion worked. Six stale edits. | Four discards restored navigation. The two connections from the caller-only control also appear in the restart archive. |
+| IntelliJ IDEA, JVM 21 | 1,135 harness, 0 IDE | Harness returned the target and both errors. | Harness only | Seven deliberate faults caught. Native Gradle tasks still lack the 2026.1.4 SDK. |
+
+The Zed count excludes the paired restart runs and four Server Info checks
+above. Of the 23 captures, two had a complete stop, five recorded an
+incomplete stop and 16 ended without a stop record. The Preview checks covered restart order,
+Server Info and navigation.
+
+The offline build passed formatting, Clippy, rustdoc, 256 tests in
+each of debug and release, and the Apple arm64 compilation check.
+The [six CLI cases](#workspace-and-cli) matched the original results
+twice. The core had no normal dependencies. No Apple binary ran.
+
+On the same [Linux host](#timing-on-linux), six serial runs produced
+6,000 correct warm observations. Each value is the median of six p95s
+in microseconds. Across three pairs of identical builds, 24 of 30
+comparisons differed by over 10%. These figures describe a small
+workload on a shared host.
+
+| Engine | Definition | Completion | Break | Remove | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| library | 112.6 | 85.8 | 106.0 | 109.1 | 101.3 |
+| stdio | 622.9 | 559.2 | 602.7 | 529.3 | 525.7 |
+
+### Current build and private evidence
+
+The Git tree was `8b401597d3e0e2d85ce63f93070477705997185a`.
+The release server, rebuilt VSIX and private archives have these SHA-256
+digests. Verify each archive before extracting it.
+
+```text
+c59265c754cb25f22d75e5a117589af7e0ed8de941252462b57040e7d9f97520  rattle-tools
+fd876d0ded0a001f44ec4ce12740534fc68896701909170a593d40a45e1ac755  rebuilt VSIX
+508ac8c29ad4cf66ef0c483c5132bd4bb989606de7b8fa3d572459cb01ba1350  rattle-tools-zed-restarts-cc971c8.zip
+d6459dd1c6bebddbbcb4b666ccbe834c46f66670954e192d504fb69f7365964c  rattle-tools-integration-f35c284.zip
+```
+
+With Python 3.11 or newer, run `python3 -I -B verify.py stable` and
+`python3 -I -B verify.py preview` inside the restart archive. In the
+integration archive run `python3 -I -B verify.py --controls`. It includes
+the current workspace and CLI results, the editor traces, the four
+redacted inspection records and the raw timing samples. The checks
+preserve observed failures. A missing result still blocks sign-off.
 
 ## Editor matrix
+
+**Original Linux trial.** The matrix and all sections below describe
+[`0d659969ecd97a412409d44a86f5aa88fe94c508`](https://github.com/denbezrukov/rattle-tools/tree/0d659969ecd97a412409d44a86f5aa88fe94c508)
+after the [VS Code correction](https://github.com/denbezrukov/rattle-tools/pull/24).
+Use the corrected VSIX in a fresh profile with an empty extensions
+directory. Discard the earlier development VSIX at `d7eb458`.
+Both versions display `0.1.0`.
 
 The original Linux trials used the same two [source files](../../fixtures/m1/a) and
 the same release executable. The binary column links to its SHA-256.

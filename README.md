@@ -35,7 +35,7 @@ server built from the same checkout. Keep Auto Save off.
 | Setup guide | What the Linux trials showed |
 | --- | --- |
 | [VS Code](editors/vscode/README.md) | Navigation, completion and live diagnostics worked. Use the [corrected extension](https://github.com/denbezrukov/rattle-tools/pull/24) in an empty extensions directory. Discard the earlier VSIX from `d7eb458`. Both display `0.1.0`. |
-| [Zed](editors/zed/README.md) | Use only the inspected sample in its private profile. Zed accepted stale completions. In 15 of 100 restarts the server sent an early diagnostic clear. Its visibility in the UI is unknown. Zed gave no warning when the server omitted completion support. A trusted project can override the server command. |
+| [Zed](editors/zed/README.md) | Use only the inspected sample in its private profile. The [restart fix](docs/testing/m1-results.md#zed-restart-fix) prevented early caller reports in 200 trials. Retry navigation after startup. Zed can still insert stale suggestions, silently lose completion support or let a trusted project override the launch command. |
 | [IntelliJ IDEA](editors/intellij/README.md) | The Kotlin adapter ran in a JVM harness. The native IDEA build, installation and UI remain unverified. |
 
 On line 26 of [the caller](fixtures/m1/a/src/lib.rt#L26), use **Go to Definition**
