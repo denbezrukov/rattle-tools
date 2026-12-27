@@ -1,6 +1,6 @@
 //! Bound input before allocation and keep malformed JSON inside its own frame.
 use crossbeam_channel::{Receiver, bounded};
-use lsp_server::{ErrorCode, Notification, Request};
+use lsp_server::{ErrorCode, Notification, Request, Response};
 use rattle_tools_host::MAX_INPUT_BYTES;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,6 +13,7 @@ const MAX_BODY: usize = 6 * MAX_INPUT_BYTES + 1024 * 1024;
 
 pub(super) enum Incoming {
     Request(Request),
+    Response(Response),
     Notification(Notification),
     Invalid(ErrorCode),
 }
@@ -192,12 +193,20 @@ fn decode(data: &[u8]) -> Option<Incoming> {
         Err(_) => return Some(Incoming::Invalid(ErrorCode::ParseError)),
     };
     if obj.contains_key("result") || obj.contains_key("error") {
-        // The server has no outstanding client requests. Never answer a response.
-        return if obj.contains_key("method") {
-            invalid
-        } else {
-            None
-        };
+        // Never answer a response, even one with an invalid envelope.
+        if obj.contains_key("method") {
+            return invalid;
+        }
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || obj.contains_key("params")
+            // Serde also accepts a struct's fields as a positional array.
+            || obj.get("error").is_some_and(|e| !e.is_object() || obj.contains_key("result"))
+        {
+            return None;
+        }
+        return serde_json::from_value(Value::Object(obj))
+            .ok()
+            .map(Incoming::Response);
     }
     if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return invalid;
