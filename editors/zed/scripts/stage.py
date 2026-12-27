@@ -51,7 +51,8 @@ def main():
         destination.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(FIXTURES / file, destination)
     shutil.copyfile(ROOT / "README.md", out / "README.md")
-    shutil.copyfile(ROOT / "scripts/trial.py", out / "trial.py")
+    for script in ("trial.py", "launch.py"):
+        shutil.copyfile(ROOT / "scripts" / script, out / script)
     with (out / "SHA256SUMS").open("x", encoding="utf-8") as sums:
         for path in sorted(out.rglob("*"), key=lambda item: item.as_posix()):
             if path.is_file() and path.name != "SHA256SUMS":

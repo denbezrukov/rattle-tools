@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sys
 
 PACKAGE = Path(__file__).resolve().parent
 SOURCES = ("src/lib.rt", "specs/Lib.antt")
@@ -44,7 +45,7 @@ SETTINGS = {
 def verify_package():
     # Detect accidental changes to a trusted archive before making the profile.
     files = {
-        "README.md", "trial.py", "sample/LICENSE", "sample/NOTICE",
+        "README.md", "trial.py", "launch.py", "sample/LICENSE", "sample/NOTICE",
         "extension/extension.toml", "extension/extension.wasm",
         "extension/languages/rattle/injections.scm",
     }
@@ -89,6 +90,13 @@ def main():
         raise ValueError("Choose a fresh directory outside the package and project settings")
     if any(not str(p).isprintable() for p in (dest, server)):
         raise ValueError("Use paths without control characters")
+    # Pin this interpreter in a private executable. A shebang cannot quote
+    # paths with spaces, and some kernels limit the entire line to 127 bytes.
+    python = Path(sys.executable).resolve(strict=True)
+    shebang = f"#!{python} -ISB\n".encode()
+    if (len(shebang) > 127 or not str(python).isprintable()
+            or any(c.isspace() for c in str(python)) or python.is_relative_to(PACKAGE)):
+        raise ValueError("Use a trusted Python outside the package with a short, space-free path")
     verify_package()
     dest.mkdir(mode=0o700)
     profile = dest / "profile"
@@ -100,7 +108,11 @@ def main():
     shutil.copytree(PACKAGE / "extension", extension / "installed/rattle-tools")
     work = extension / "work/rattle-tools"
     work.mkdir(parents=True)
-    (work / "pair.txt").write_text(f"{pair}\n{server}\n", encoding="utf-8")
+    launcher = work / "launch"
+    launcher.write_bytes(shebang + (PACKAGE / "launch.py").read_bytes())
+    launcher.chmod(0o700)
+    (work / "pair.txt").write_text(f"{pair}\n{launcher}\n", encoding="utf-8")
+    (work / "server.txt").write_text(f"{server}\n", encoding="utf-8")
     (profile / "config").mkdir()
     (profile / "config/settings.json").write_text(
         json.dumps(SETTINGS, indent=2) + "\n", encoding="utf-8",
