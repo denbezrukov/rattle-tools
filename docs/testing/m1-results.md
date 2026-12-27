@@ -27,7 +27,7 @@ orders on Stable 1.33.0 (403) and Preview 1.34.0 (404).
 | 4 replies with completion removed by the test relay | 4 visible warnings. Coloring and definitions still worked. Restoring the feature and restarting brought back completion. |
 | 4 ordinary starts and 8 healthy restarts | No warning on the sampled screens. Both errors returned after all 4 restarts with a dirty provider. |
 | 4 missing executables | **Show error** named the server and setup script. Restoring the file and restarting recovered navigation. |
-| 4 direct launches without the relay | F12 selected the six bytes of `larger` on line 8. |
+| 4 direct launches without the relay | F12 selected `larger` in `Lib.antt` in all four. Three screens show line 8. The Stable caller-first screen still shows `lib.rt`, so the target line in that run is **unverified**. |
 | 28 settings checks with both executable paths absent | 16 conflicts refused. 12 attempts used the expected arguments. No command ran. |
 
 All 8 dot-triggered insertions and undos matched the expected text.
