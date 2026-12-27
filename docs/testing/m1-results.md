@@ -1,0 +1,248 @@
+# M1 editor results
+
+**M1 remains open.** On 27 December 2026, VS Code and Zed both followed
+`specs.larger` from line 26 of the Rattle caller to line 8 of the AnTT
+provider. Zed also inserted six obsolete suggestions. The IntelliJ adapter
+ran in a JVM harness. Its native build, installation and UI remain unverified.
+All trials cover one explicit pair. They make no claim about project-wide
+navigation or proof checking.
+
+The tested product is [`0d659969ecd97a412409d44a86f5aa88fe94c508`](https://github.com/denbezrukov/rattle-tools/tree/0d659969ecd97a412409d44a86f5aa88fe94c508),
+after the [VS Code correction](https://github.com/denbezrukov/rattle-tools/pull/24). Use the corrected
+VSIX in a fresh profile with an empty extensions directory. Discard the
+earlier development VSIX at `d7eb458`. Both versions display `0.1.0`.
+
+## Editor matrix
+
+The Linux trials used the same two [source files](../../fixtures/m1/a) and
+the same release executable. The binary column links to its SHA-256.
+“Captured” counts recorded protocol connections, including restarts.
+Direct launches had no protocol recorder. The [private replay](#private-replay)
+contains the raw records. The evidence links distinguish
+what the user saw from messages sent by the server.
+
+| Client | OS and build | Adapter | Binary | Grammar source | Offline launch | Sessions | Navigation | Completion | Diagnostics | Recovery | Delayed edit | Restart | Failure behavior | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| VS Code | Linux x86-64 1.151.1 | [`d777aa8`](https://github.com/denbezrukov/rattle-tools/commit/d777aa8502af1bd78f89c0e4480b4bfff5d80915) | [8795399](#builds) | [TextMate](../../editors/vscode/syntaxes) | Observed | 231 captured, 4 direct | Line 8, column 12 | 16 inserted and undone | Two errors, then clear | 50 observed discards | No stale edit seen | 1 filtered clear | Guidance and retry | [Trials](#vs-code) |
+| Zed | Linux x86-64 1.33.0 | [`6e0b6e1`](https://github.com/denbezrukov/rattle-tools/commit/6e0b6e19057ac548c115af23eab60330c7de14c8) | [8795399](#builds) | [Tree-sitter](../../editors/zed/grammars) | Private pair only | 125 captured, 1 direct | Line 8, six bytes | Current item inserted | Two errors, then clear | 4 discards | Failed, 6 stale edits | Failed, 15 early clears | Failed, silent omission and override | [Trials](#zed) |
+| IntelliJ IDEA | Linux JVM 21, target IU-261.26222.65 | [`ce0afc4`](https://github.com/denbezrukov/rattle-tools/commit/ce0afc4502a2c1a64b050ccc5723931205f56aa9) | [8795399](#builds) | [Kotlin lexer](../../editors/intellij/src/main/kotlin/FileTypes.kt) | Blocked in IDE | 1,135 harness, 0 IDE | Target returned | Item returned | Sent to harness | Harness only | Harness only | Harness only | SDK missing | [Trials](#intellij-idea) |
+
+| Required host | VS Code | Zed | IntelliJ IDEA | Timing baseline |
+| --- | --- | --- | --- | --- |
+| macOS arm64 | Untested | Untested | Untested | Untested |
+
+Use [the shared procedure](m1-editors.md) on the required host, offline,
+without the Rattle compiler, Bazel or AnTT installed. The workspace passed
+`cargo check` for `aarch64-apple-darwin`. No Apple binary ran here.
+
+## VS Code
+
+Two [installed extension](../../editors/vscode/README.md) trials started
+the real executable in opposite file orders. Each had one process at a
+time, used the pair as its working directory and changed PID on restart.
+The command had exactly two arguments, `lsp --pair`. The caret landed at
+the start of the declaration. Removing the unsaved export marked both
+uses in the unchanged caller. Undo cleared them. Closing without saving
+restored the disk target in 50 trials where the server had seen Remove.
+In 50 immediate discards the dirty change was coalesced.
+
+- Six profiles covered 100 editing cases in 106 connections and 4,584
+  relay events. With both insert modes and both trigger settings, the
+  tests included 16 current insertions with undo, 18 held suggestions,
+  12 attempts before Remove reached the server and 12 after. The tests
+  also tried further typing and unrelated suggestions alone and in a mixed
+  list. No recorded obsolete acceptance changed the caller, even briefly.
+  In six delayed diagnostic trials the relay delivered the held errors
+  and then the clear after undo. The obsolete pair never appeared in
+  the captured editor diagnostic events.
+- In 100 delayed restarts one early empty caller report reached the
+  extension. The [adapter](../../editors/vscode/src/extension.ts) waits
+  for the provider report. Both errors remained in the observed diagnostic
+  events. The first definition request followed both opens in every trial.
+  With the provider closed, the first answer came from disk.
+- Two windows on one path gave 200 matching answers over 100 turns with
+  opposite unsaved provider states. Missing and incompatible servers
+  produced guidance. Restoring the setup restored navigation. Restricted
+  Mode kept coloring and started no server.
+- The replacement matched all 2,300 installation decisions on inert
+  files. Use a user-controlled physical path outside the project with
+  no symbolic links or extra hard links. Keep its parent directories
+  under your control. These checks cover path selection at launch.
+  The VS Code runs used the installed VSIX and an observer extension
+  in fresh Extension Development Hosts.
+
+## Zed
+
+Use the [private trial](../../editors/zed/README.md) with its own profile
+and inspected copy of the pair. In the direct run the selected text was
+exactly `larger`. Both languages shared one server. The two contract
+interiors were [358,427) and [722,751) in UTF-8 bytes. Two windows on the
+same path returned 100 correct targets and 100 correct refusals.
+Four discards sent the dirty text and a provider close, then the next
+query recovered the original target. The caller-only restart also resolved
+the disk target before the provider opened. The delayed diagnostic
+trial delivered the two errors and then the clear in order. Any transient
+on-screen display between the two messages is unverified.
+
+Three failures block qualification.
+
+1. **Obsolete edits.** Leave the caller on `specs.` with a current suggestion.
+   Keep the caller focused and apply Remove in the background through the
+   test relay. Accept immediately, while forwarding is held, after the
+   provider report, or with the original reply held across Remove. All
+   four trials inserted `larger`. A fresh request then returned no items.
+   With automatic completion off, holding the reply and typing `other`
+   or `larg` also allowed the old item to replace the new text. The
+   matching automatic prefix was left unaccepted because attribution
+   was uncertain. Dismiss old menus and request again after either file changes.
+2. **Restart order.** Restart with the provider dirty and request navigation
+   during initialization. In 15 of 100 trials the wire carried an incorrect
+   caller clear before the two errors. Caller-first produced 5 of 40 ordinary
+   and 10 of 10 delayed cases. Provider-first produced 0 of 50. All early
+   actions required a retry. The first actual replies had no target and all
+   final error pairs were correct. A transient UI clear remains unverified.
+3. **Setup.** Omit the completion capability. The editor sent no completion
+   request and showed no useful explanation. A missing executable did show
+   an error and retry worked. The [earlier host trial](https://github.com/denbezrukov/rattle-tools/pull/21)
+   also found a trusted project could override launch settings. It used
+   inert paths. This limit carries over from the same host and adapter.
+   Keep the trial out of normal projects.
+
+Only 37 of 125 relay connections recorded a complete stop. There were
+73 incomplete stops and 15 absent stop records. The separate direct run
+exited cleanly. The [stock extension API](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/wit/since_v0.6.0/extension.wit)
+provides no veto at insertion time. Repeat these failures on a stock
+build before changing their status.
+
+## IntelliJ IDEA
+
+The [Kotlin adapter](https://github.com/denbezrukov/rattle-tools/pull/23) ran with JDK 21, LSP4J 0.24.0,
+selected platform code, substitute IDE services and the real Rust server.
+The harness recorded 1,135 sessions across ordinary use, delayed delivery,
+concurrent sessions, hidden edits, rapid reopen and restoration. All 15
+policy tests passed. Seven deliberately faulty builds failed their controls.
+The restored build passed 78 sessions included in that total.
+
+The offline Gradle tasks `test`, `buildPlugin` and `runIde` each exited 1
+before an IDE test ran. The SDK for unified IDEA 2026.1.4 was unavailable.
+Use the [sandbox instructions](../../editors/intellij/README.md) with the
+official SDK and LSP module. Check loading and both native fixture tests.
+Disable automatic saves. Observe selection, actual insertion, discard,
+hidden dirty tabs and same-path isolation in separate processes. Check the
+first visible result during dirty replay and repeat the missing-capability
+case. The development ZIP has no native installation verdict.
+
+## Workspace and CLI
+
+The [qualification commands](../superpowers/plans/2026-12-20-live-contract-navigation.md#task-20--qualify-the-common-foundation)
+ran on a clean, read-only checkout with staged dependencies in a private
+network namespace. Rust and Cargo 1.100.1 passed formatting, Clippy with
+warnings denied, rustdoc and all 249 named tests in each of debug and
+release. No test was skipped. The normal dependency tree contained only
+`rattle-tools-core`. The two empty host unit and documentation suites add
+nothing to the count.
+
+Each input ran twice through `check --pair --workspace DIR --json`.
+The reports had scope `pair`, identical bytes per case and empty stderr.
+The originals and test copies retained their input hashes. The editor
+trials used disposable profiles and copies with Auto Save off. No test
+observed a save to the original pair or execution of a project command.
+
+| Input | Exit | Observed diagnostics |
+| --- | --- | --- |
+| Base | 0 | None |
+| Remove | 1 | `spec.missingMember` at caller bytes [376,382) and [740,746) |
+| Break | 1 | `syntax.expectedExpression` at caller bytes [634,635) |
+| Unavailable | 2 | `scope.unavailable` for the missing provider |
+| Both | 2 | `scope.unavailable` and `syntax.expectedExpression`, matching [check.json](../../fixtures/m1/check.json) |
+| Restore | 0 | None, byte-identical to Base |
+
+Remove deletes provider bytes [150,222). Break deletes caller bytes
+[634,643). Both combines Break and Unavailable. The
+[13-state transcript](../../fixtures/m1/session.jsonl) fixes the pair,
+versions and expected answers.
+
+## Timing on Linux
+
+The [measurement driver](https://github.com/denbezrukov/rattle-tools/pull/22) ran again on the tested tree.
+These values are **medians of six p95s in microseconds**. Each run used
+100 validated warm requests per operation and engine, after warmup.
+All 6,000 warm observations completed. None were stale, canceled, missing
+or incorrect. The stdio timer includes the server round trip, excluding
+editor rendering.
+
+| Engine | Definition | Completion | Break | Remove | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| library | 96.9 | 101.2 | 95.0 | 80.9 | 80.7 |
+| stdio | 458.6 | 510.3 | 466.6 | 500.4 | 517.2 |
+
+The shared Debian 13 host ran Linux 6.18.64 on an Intel Xeon Platinum
+8573C with a four-CPU quota and 32 GiB memory limit. Median cold starts
+were 3.046 ms for the library and 4.496 ms for stdio. After 100 cycles
+the median resident increases were 70 and 140 KiB respectively. The
+highest recorded process high-water marks were 1,684 and 2,828 KiB.
+In three identical-build pairs, 24 of 30 p95 comparisons moved by more
+than 10% in either direction. Keep these observations separate from the
+required baseline. See [the method](m1-measurements.md) for units, work
+counts and reproduction.
+
+## Builds
+
+The [M0 policy](../factory/README.md), [trusted checks](../../tools/m0)
+and [lockfile](../../Cargo.lock) are pinned to the tested product. The three
+adapter directories matched their reviewed heads. The Linux server and
+test relay matched their earlier bytes. The two VSIX files had different
+container hashes and identical contents and file attributes across 242
+entries. The installed Linux trials here used the rebuilt VSIX.
+
+| Component | Source |
+| --- | --- |
+| Server and relay | [`1276297`](https://github.com/denbezrukov/rattle-tools/commit/127629759d1b36b9cb65dda510bc1ca3fae311fd) |
+| Measurement driver | [`1f1ea9b`](https://github.com/denbezrukov/rattle-tools/commit/1f1ea9be5d7ead1d6500273d2ec2751f06578faa) |
+| VS Code 1.151.1 | [Stable build](https://github.com/microsoft/vscode/commit/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d), language client 12.0.0, local Rattle TextMate grammar and upstream AnTT |
+| Zed 1.33.0 | [Stable build](https://github.com/zed-industries/zed/commit/3b41dc26161f439597e42a189131869c46775d8c), extension API crate 0.7.0 and [patched Rattle grammar](https://github.com/IVRZ-da/tree-sitter-rattle/tree/3ca2061cbe8233fb4fdb7d830417c1709bb6400a) |
+| AnTT grammars and source pair | [Rattle revision](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56), TextMate for VS Code and Tree-sitter for Zed |
+| IDEA harness | [Platform sources](https://github.com/JetBrains/intellij-community/tree/456919a9624bae72ac12efafc35d2b916cb0c5c5), Kotlin 2.3.20 and Gradle 9.9.4 |
+
+Git tree `209945964c4b6bf99e30df8249d32e46fc55fbe6`. The following identifiers use SHA-256.
+
+```text
+5fae61c71362132ebc10628ace04971f7331288218f97baa13cdc8b43e789ab2  Cargo.lock
+777db0a469bb5718cacbe9a190ffea6436d2416f23f1ecf4894af8cf3fb43126  session.jsonl
+87953991114ce9f3e4e0020be6f7086228052463994c48a415e2dcdb613a469e  rattle-tools
+53e93846c6694c418c623c628094379dcedc57ce2aabdfb1d826d58c2dd296fb  delay_proxy
+8e241eab36816e89e486e9b8835c34469514cd3013145fb859191300f346fa79  measure_pair
+6aec94f63d9c85b4372a7696e390fa1d7ca9738e1b1df4c21caa6f2f838e0905  corrected VSIX
+bdfb8d07a9f5f6ef9fb7af5306bfa705c42419d76f662688ff5797de7b58de79  rebuilt VSIX
+737ee9d4df6ac3a16b36c41df17f09675f355062b5b46c8281bf49deb4cb91ce  extension.js
+2746b263e1ba9294d127ac0d52dfcf902b4fe9a9c93ba7607bd0f9384507d9cb  Zed trial ZIP
+5ebc66a6f57817ba26612c68de96407d105f39fc46d640c396d78b8eb4b10ba0  extension.wasm
+ea81e5c59ef2f880fac7262cd627e1985ee10d086135683f1db3636ee805034c  rattle.wasm
+421391bc16e1cd3ae2602092dead8474d2e86eba758c38625a38eaa2795faf52  antt.wasm
+6458285f70f9257c436bb12942d87232ade39af60d711ce419203470b7f3fd6e  IntelliJ development ZIP
+09b2bcbc1b8ebc4c27c895f84b04f264eda2e69f3898260b6b9fb7757a403e6d  IntelliJ plugin JAR
+```
+
+## Private replay
+
+The [editor procedure](m1-editors.md) keeps raw captures private. The
+maintainer received `rattle-tools-integration-0d65996.zip` separately.
+Verify SHA-256 `5ccd8d10a210ebd894aaa53a9eb7eaf050eaa9ea6cd024ade10d296b1fedbe4d`
+before extraction. From the extracted directory run
+`python3 -I -B verify.py --controls` with Python 3.11 or newer. This
+rechecks the recorded outcomes, including failed cases, without starting
+an editor.
+
+| Evidence | Path inside the archive |
+| --- | --- |
+| Host identities, inputs, tests and CLI | `environment.json`, `identity.json`, `workspace.log`, `cli/runs.json` |
+| [VS Code](#vs-code) | `vscode/index.json`, `vscode/direct/installation/`, `vscode/profiles/`, `vscode/restarts/` |
+| [Zed](#zed) | `zed/completion.json`, `zed/restarts.json`, `zed/back-after/`, `zed/windows/` |
+| [IntelliJ IDEA](#intellij-idea) | `intellij/run/totals.json`, `intellij/run/traces/`, `intellij/gradle-*.log` |
+| Timing and images | `timings/1a.jsonl` through `timings/3b.jsonl` with matching metadata, `screens/` |
+
+The external report check refused an incomplete inventory when a required
+row or result was removed from a disposable copy. Restoring the report
+passed the inventory check. The open failures and missing native evidence
+still block sign-off. Repeat affected trials if the product, tests,
+configuration, policy or fixtures change.
