@@ -44,15 +44,25 @@ has no hook to reject a visible item before insertion.
 
 ## Use only the private profile
 
-A trusted Zed project can set its own executable, arguments and environment
-before or after the extension runs. Do not install this trial into your
-regular profile or use it to open other folders. The preparation step
-copies only the reviewed pair. It keeps both the server path and the
-expected root in the profile's extension work directory. Zed gets the
-command `lsp --pair` with no shell or server download. The profile keeps
-Auto Save off, excludes local Zed settings from scanning and gives mixed
-case `.core.antt` endings to Plain Text. Those exclusions by themselves
-cannot guarantee a trusted command in an arbitrary worktree.
+Use this profile only for its disposable sample. A trusted Zed project
+can select an executable before Zed asks the extension for a command.
+The extension cannot prevent that launch. Keep it out of your regular
+profile and do not open other folders in the trial.
+
+When Zed asks for the command, the extension checks the current
+`lsp.rattle-tools.binary` settings. It refuses an explicit path, arguments
+different from `["lsp", "--pair"]` or any extra environment variables.
+The check covers only settings visible at that point. If an override
+is reported, quit Zed and create a fresh profile with `trial.py`.
+Do the same if the settings cannot be read. Leave the binary setting
+unset.
+
+The preparation step copies only the reviewed pair. It keeps both the
+server path and the expected root in the profile's extension work
+directory. Zed gets the command `lsp --pair` with no shell or server
+download. The profile keeps Auto Save off, excludes local Zed settings
+from scanning and gives mixed case `.core.antt` endings to Plain Text.
+These exclusions cannot guarantee a trusted command in another worktree.
 
 If the server fails to run, inspect the error in the status bar and
 check the absolute path and execute permission. If the dot test produces

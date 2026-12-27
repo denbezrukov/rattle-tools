@@ -16,7 +16,9 @@ impl zed::Extension for Rattle {
         // Zed preopens the extension's private work directory for Wasm.
         let config = fs::read_to_string("pair.txt")
             .map_err(|_| "Run trial.py to configure a trusted Rattle Tools server.")?;
-        pair_command(id.as_ref(), &worktree.root_path(), &config)
+        let command = pair_command(id.as_ref(), &worktree.root_path(), &config)?;
+        let settings = zed::settings::LspSettings::for_worktree(id.as_ref(), worktree);
+        checked_command(command, settings)
     }
 
     fn label_for_completion(
@@ -71,12 +73,82 @@ fn pair_command(id: &str, root: &str, config: &str) -> zed::Result<zed::Command>
     })
 }
 
+// Zed can replace arguments and extend the environment after this callback.
+// Check the effective settings we can see. An explicit host binary path can
+// bypass this callback entirely, so the isolated trial is still required.
+fn checked_command(
+    command: zed::Command,
+    settings: zed::Result<zed::settings::LspSettings>,
+) -> zed::Result<zed::Command> {
+    let settings = settings.map_err(
+        |_| "Could not read the Rattle Tools settings. Create a fresh profile with trial.py.",
+    )?;
+    if let Some(binary) = settings.binary
+        && (binary.path.is_some()
+            || binary.arguments.is_some_and(|args| args != command.args)
+            || binary.env.is_some_and(|env| !env.is_empty()))
+    {
+        return Err(
+            "Remove the Rattle Tools binary override or create a fresh profile with trial.py."
+                .into(),
+        );
+    }
+    Ok(command)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pair_command;
+    use super::{pair_command, zed};
+    use zed::serde_json::json;
 
     const PAIR: &str = "/tmp/copy 🦀";
     const TOOL: &str = "/tmp/trusted tools/rattle-tools";
+
+    fn from_settings(input: zed::serde_json::Value) -> zed::Result<zed::Command> {
+        let config = format!("{PAIR}\n{TOOL}\n");
+        let command = pair_command("rattle-tools", PAIR, &config).unwrap();
+        let settings = zed::serde_json::from_value(input).map_err(|e| e.to_string());
+        super::checked_command(command, settings)
+    }
+
+    #[test]
+    fn unchanged_settings_keep_the_pair_command() {
+        for settings in [
+            json!({}),
+            json!({"settings":{"other":true}}),
+            json!({"binary":{}}),
+            json!({"binary":{"arguments":["lsp","--pair"],"env":{}}}),
+        ] {
+            let command = from_settings(settings).unwrap();
+            assert_eq!(command.command, TOOL);
+            assert_eq!(command.args, ["lsp", "--pair"]);
+            assert!(command.env.is_empty());
+        }
+    }
+
+    #[test]
+    fn reject_binary_overrides_without_echoing_them() {
+        for binary in [
+            json!({"path":"/tmp/alternate"}),
+            json!({"arguments":[]}),
+            json!({"arguments":["lsp"]}),
+            json!({"arguments":["--pair","lsp"]}),
+            json!({"arguments":["lsp","--pair","alternate"]}),
+            json!({"env":{"EXTRA":"alternate"}}),
+            json!({"arguments":["lsp","--pair"],"env":{"EXTRA":""}}),
+        ] {
+            let error = from_settings(json!({"binary":binary})).unwrap_err();
+            assert!(error.contains("binary override"));
+            assert!(!error.contains("alternate") && !error.contains("EXTRA"));
+        }
+    }
+
+    #[test]
+    fn unreadable_settings_require_a_fresh_profile() {
+        let error = from_settings(json!({"binary":{"arguments":"alternate"}})).unwrap_err();
+        assert!(error.contains("trial.py"));
+        assert!(!error.contains("alternate"));
+    }
 
     #[test]
     fn completion_note_is_outside_the_name() {
