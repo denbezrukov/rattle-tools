@@ -1,11 +1,243 @@
 # M1 editor results
 
-**M1 remains open.** On Linux x86-64, VS Code handled the two-file
-workflow. The private Zed launcher now warns if the server starts
-without dot completion. Zed can still insert a stale suggestion, show
-a check mark before errors return or run a command selected by a
-trusted project. Native IntelliJ IDEA, all three macOS arm64 editor
-trials, native timing and human sign-off remain outstanding.
+**M1 remains open.** Use VS Code for the Linux sample. In Zed, refresh
+the menu after either file changes. Accepting an old item can still
+overwrite newer text. The IntelliJ adapter now checks which document
+requested completion. Its native build and editor behavior remain unverified.
+
+## Linux editor checks
+
+We tested [the merge of PR #37](https://github.com/denbezrukov/rattle-tools/tree/4dfa92509e2afe0fc9cd79f158039f58f9dbb20c)
+on 27 December 2026. The product, configuration, policy and fixture revision
+was `4dfa92509e2afe0fc9cd79f158039f58f9dbb20c` and the Git tree was
+`8152f543866f0ce310eb2c3114fffe0a7931fdad`. We used [pair A](../../fixtures/m1/a)
+offline on Debian 13 x86-64, with Auto Save off in the desktop trials.
+The installed VS Code extension, Zed and the JVM harness used the same Linux
+`lsp --pair` executable. The [build records](#linux-builds-and-timings)
+distinguish that server from the separate build in the offline kit.
+
+| Client | OS and build | Adapter | Server | Grammar | Offline launch | Sessions | Navigation | Completion | Diagnostics | Recovery | Delayed edit | Restart | Failure behavior | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| VS Code | Linux 1.151.1 | [`d777aa8`](https://github.com/denbezrukov/rattle-tools/commit/d777aa8502af1bd78f89c0e4480b4bfff5d80915) | `c59265c` | [TextMate](../../editors/vscode/syntaxes) | Installed VSIX | 114 recorded, 4 direct | Line 8, column 12 | 16 inserted and undone in matrix | Two errors, then clear | 3 observed discards | No stale edit seen | Dirty pair replayed | Setup warnings and recovery | [Trials](#installed-vs-code) |
+| Zed | Linux 1.33.0 and 1.34.0 Preview | [`3f3f1c9`](https://github.com/denbezrukov/rattle-tools/commit/3f3f1c9c0f6e92cfa7fd9273190a7aa06767017a) | `c59265c` | [Tree-sitter](../../editors/zed/grammars) | Private sample | 56 recorded, 24 direct, 12 direct repeats, 104 in restart study | Both uses reached line 8 on repeat | Current item inserted | Two errors, then clear | 8 discards | Failed, stale insertions | Failed, false check mark | Startup warning observed, trust limit remains | [Trials](#zed-refresh-and-restart) |
+| IntelliJ IDEA | Linux JDK 21, target 2026.1.4 | [`1c8457a`](https://github.com/denbezrukov/rattle-tools/commit/1c8457a0f175645b8a16f7674b978eafa2453f1d) | `c59265c` | [Kotlin lexer](../../editors/intellij/src/main/kotlin/FileTypes.kt) | IDE blocked | 1,335 harness, 0 IDE | Target returned | Caller only in harness | Sent to harness | Harness only | Harness only | Harness only | SDK unavailable | [Trials](#intellij-completion) |
+
+### Installed VS Code
+
+Use the [corrected VSIX](../../editors/vscode/README.md) in a fresh
+profile. In two profiles without a relay, four jumps reached line 8,
+column 12 of `Lib.antt`. In each file order we accepted `larger` and
+undid the insertion. We removed the definition without saving. The server
+process changed on restart. Both errors were present before and after
+that change. Restoring the definition cleared them.
+
+Six profiles with the [test relay](m1-editors.md#prepare-a-private-test-launcher)
+ran 100 cases over 106 connections. These included 18 held suggestions,
+six held diagnostic reports and six dirty restarts. No stale insertion
+appeared in the recorded edits. In four additional connections we checked
+both uses after moves and renames, the later jump after a syntax error,
+a caller-only restart and six unsaved closes. Three closes followed
+errors seen by the client. On three immediate closes, the server saw
+only restored text.
+
+In two fresh profiles, a missing executable triggered setup guidance.
+When the relay removed completion support from the initialization reply,
+the extension warned and stopped before sending either document.
+Restoring the capability and restarting brought back navigation in both
+file orders. These checks added four connections. All 114 recorded
+sessions had a shutdown reply, a forwarded `exit` and server status 0.
+
+The installed trials used the corrected VSIX with SHA-256
+`6aec94f63d9c85b4372a7696e390fa1d7ca9738e1b1df4c21caa6f2f838e0905`.
+We ran an observer in an Extension Development Host alongside the
+installed extension. The [build checks](#linux-builds-and-timings)
+also tested the adapter from source.
+
+### Zed refresh and restart
+
+Use the [private profile](../../editors/zed/README.md#open-the-sample)
+only with its sample. A [trusted project](#zed-launch-settings) can
+still select a command before the extension runs. We used Stable 403
+and Preview 404, both file orders and 72 fresh profiles. The private
+[extension](https://github.com/denbezrukov/rattle-tools/pull/37) used Wasm SHA-256
+`81da116f774025fc1cd4f661ba3758c563df0278e2f9e801b42957eab877bb5d`
+and [launcher source](../../editors/zed/scripts/launch.py) SHA-256
+`4e02303a8142e3cfb18864e3d7329646d784e8011471bd446ece00b66272917c`.
+
+**After an edit or restart, [refresh the menu](../../editors/zed/README.md#refresh-an-open-suggestion).**
+New profiles use Ctrl+Space to dismiss an open list and request another
+in a full `.rt` editor. This affects suggestions from any provider in
+that view. The Rattle item shows `Esc then Ctrl+Space after edits or restart`.
+This hint describes the manual sequence for an older keymap. It cannot
+prevent an obsolete edit. Wait for the new name before accepting. If
+the list stays closed, Enter can insert a newline. After a restart, wait
+for both buffers to reopen and try again.
+
+* **Direct server, 20 profiles.** Trigger suggestions after `specs.` on
+  line 26. Replace both occurrences of `larger` with `greater` in
+  `Lib.antt` on disk without moving focus. We tried overwriting
+  and replacing the file. Enter inserted the old name in all eight
+  trials without a refresh. After Ctrl+Space and a new match, Enter
+  inserted `greater` in all eight.
+  Four unchanged controls inserted `larger`.
+* **Delayed replies, 20 profiles.** Hold the answer to `specs.` until
+  the relay forwards `specs.other`. With automatic completion off,
+  **Confirm Completion** replaced `other` with `larger` in three of four
+  trials. In the fourth, a Stable provider-first screen showed no menu.
+  That trial kept `other`. In a second series we waited for the old
+  item to appear. All four confirmations then overwrote the new word.
+  Refreshing first preserved `other` in all eight corresponding trials.
+  Four automatic trials also kept `other`.
+  These checks invoked the confirmation action. Enter has separate behavior.
+* **Other delays, 12 profiles.** Four new `larg` requests returned
+  `larger` and we left those lists unaccepted. In four provider deletions
+  the caller lost focus. Fresh requests returned nothing. Four delayed
+  diagnostic streams delivered the two errors followed by the clear.
+  The interval between those reports is visually unverified.
+* **Startup and recovery, 20 profiles.** Four direct F12 trials selected
+  `larger` in `Lib.antt`. Both Preview screenshots show line 8. Both
+  Stable screenshots still show the caller, so the exact line is
+  unverified in those two trials.
+  Four missing executables and four omitted
+  completion capabilities produced guidance. Restoring each and
+  restarting recovered the affected feature. Four healthy starts
+  and eight healthy restarts showed no warning in the samples.
+  Four more profiles exercised two discards each and a syntax error.
+  The later reference still resolved and undo cleared the error.
+
+All 56 recorded connections had shutdown replies. The relay forwarded
+`exit` in 39 and those 39 ended cleanly. Of the rest, two recorded
+status 1 and 15 have unknown status. Direct trials lack a protocol
+trace. Zed logged an application quit timeout in all 72 profiles.
+Two earlier Stable captures showed no menu in the initial screenshot.
+We kept those separately and repeated both trials.
+
+**Twelve additional direct F12 trials** covered both builds and file
+orders. We copied the text from the start of each file to the cursor.
+We jumped from the first byte of each use on lines 16 and 26 and from
+inside the second use. Every jump selected `larger` at byte range
+`[161, 167)` on line 8 of `Lib.antt`. The same word also appears on
+line 9. All twelve profiles logged an application quit timeout.
+Server exit status is unverified.
+
+**Earlier PR #37 menu checks.** Before the merge, we renamed the member
+to `largish` without saving. Direct confirmation inserted the obsolete
+`larger` in four trials during a held initialization and four after both
+files reopened. For the first four, we checked the caller text that
+reached the replacement server. Intermediate edits are unverified.
+After both files reopened, refreshing and waiting inserted `largish`
+in all four retries.
+These trials are separate from the integrated results.
+
+**Restart display failed.** In a separate study, we removed the
+provider definition without saving and waited for both errors. We
+restarted the server and held its normal shutdown reply for 850–939 ms.
+Both underlines disappeared and a check mark appeared before the
+replacement started in **100 of 100 restarts**, 25 per build and file
+order. Both errors returned.
+Treat the check mark as inconclusive until the caller has a fresh report.
+The delay isolates the sequence of events. It does not measure typical
+restart latency.
+
+All 104 connections in this study had shutdown replies. The relay
+forwarded `exit` in 67 and those 67 ended cleanly. Of the rest, five
+recorded status 1 and 32 have unknown status. All four profiles logged an
+application quit timeout. We excluded one earlier 25-restart run because
+a control window had too few samples. We repeated all four combinations
+with longer observation windows.
+
+### IntelliJ completion
+
+Before the fix, all 12 AnTT requests in a focused JVM test
+passed the completion check. The server returned no items. Handling the
+request could still suppress ordinary word suggestions. [PR #36](https://github.com/denbezrukov/rattle-tools/pull/36)
+declined all 12 provider requests and kept all 12 valid caller requests.
+
+On the integrated product the harness ran 1,135 regression sessions,
+including 100 rapid reopens, 200 trials with edits around close and
+reopen, and two JVMs sharing the same disk files for 100 turns.
+Two runs of the same 100 document checks distinguished two editors
+viewing the live caller from the provider, an unrelated file and a
+copy of the caller. All 1,335 sessions recorded a shutdown reply, a
+forwarded `exit` and server status 0.
+We used JDK 21, selected platform components, substitute IDE services and
+the real Rust server. All 16 Kotlin policy tests passed. The JVM harness
+JAR had SHA-256
+`f070e6ffd4c06fe71a8a593e8f2f26dee749abe4af04aad5028a8353ac1aee66`.
+
+The full Gradle tasks `test`, `buildPlugin` and `runIde` each exited 1.
+The local cache lacked `idea:idea:2026.1.4`. No native fixture ran.
+Use the [sandbox procedure](../../editors/intellij/README.md)
+with unified IDEA 2026.1.4 and its LSP module. Check both file orders,
+a split caller, the provider’s regular word suggestions and what the
+menu actually inserts after a delayed response.
+
+### Linux builds and timings
+
+The clean checkout passed both locked offline Rust suites with 256
+tests each. All 16 integration targets ran in each profile. Formatting,
+Clippy, rustdoc and the Apple Silicon compile check passed. The core
+crate had no normal dependencies. For Base,
+Remove, Break, Unavailable, Both and Restore, the CLI reported pair scope
+and exits **0, 1, 1, 2, 2, 0**. `Both` combines the damaged caller
+with a missing provider. The byte checks covered the original files and test copies.
+
+The factory built the release server with Rust 1.100.1. Its SHA-256
+was `c59265c754cb25f22d75e5a117589af7e0ed8de941252462b57040e7d9f97520`.
+A second build inside the extracted offline kit embedded different
+dependency paths. Its SHA-256 was
+`23ef09b079dd126a28b5e7488de691f53579bc3490475e9b925f08c8fbdc8daf`.
+It matched all six CLI outputs. We configured the VS Code development
+host suite with this build. All seven checks passed, including one in
+a restricted workspace where the server had to stay stopped. We used
+the same build for the measurements below.
+
+On a shared Intel Xeon Platinum 8573C VM running Debian 13 and Linux
+6.18.64, we ran six [measurement passes](m1-measurements.md) of 100
+samples and 100 memory cycles each. Median cold definition time was
+4.151 ms in the library and 8.486 ms over stdio. The median of the
+six warm p95s for definition was 108.4 µs and 1,404.8 µs respectively.
+For completion it was 114.3 µs and 1,330.0 µs. Peak sampled resident
+memory was 1,692 KiB and 2,608 KiB. **29 of 30** paired p95 comparisons
+varied by more than 10%. Treat these as noisy Linux measurements.
+
+### Replay the Linux checks
+
+Use [the editor procedure](m1-editors.md) for a new run. The maintainer
+can replay the private captures using Python 3.11 or newer and Pillow.
+Check each SHA-256 before extraction and follow the enclosed instructions.
+The replays verify the recorded outcomes, including the failures.
+
+* `rattle-tools-vscode-4dfa925.zip`
+  `f7b8232af88c53b51903a6079619795e8b8c66077534126d3a4084b6bd0ad253`
+* `rattle-tools-vscode-startup-4dfa925.zip`
+  `f2a3f564f5df4e1d0831406064271dea45debb26fd59cbfbd9305d29eacd0066`
+* `rattle-tools-zed-4dfa925.zip`
+  `e755b52d92d66a964a358aa8cc51f4c66bb2b86da3fba94a75b6627589e68aac`
+* `rattle-tools-zed-navigation-4dfa925.zip`
+  `cd9fd28a6cf49e4a2a7287c241d95d37821b89e5d36616f182d277304eacfce5`
+* `rattle-tools-zed-shutdown-4dfa925.zip`
+  `0ff9a54451e4f285c59d09a87f80310c16b2153136480eca38d0e48818f97623`
+* `rattle-tools-idea-4dfa925-evidence.zip`
+  `edb63db2683cd6c4fcbd9a84d7c0e684d42d6a6de05f9b7fa5b7b98b42553556`
+* `rattle-tools-linux-4dfa925.zip`
+  `90acfeb0d25709e92f3399b2d9db551487675a4e0dc56a10e820b32a9c227a28`
+
+The two pre-merge archives below cover the IntelliJ comparison in
+PR #36 and the earlier Zed menu checks in PR #37. Their sessions are
+excluded from the table.
+
+* `rattle-tools-idea-1c8457a-evidence.zip`
+  `2350bb87fb20480f12550841b89c20131edbd1338acee441cdc83bd84555bd6b`
+* `rattle-tools-zed-refresh-3f3f1c9.zip`
+  `0742dc57890a296c0c0ac4db23ec4efac1e77d09ad3caf19f5ac0459ee038ed0`
+
+**Before sign-off**, repeat the shared offline procedure in all three
+native editors on macOS arm64, record the [timing baseline](m1-measurements.md)
+on one fixed machine and resolve the outstanding Zed failures. Do not
+count the compile check as a Mac run. M1 still needs maintainer sign-off.
+
+The older sections below retain their original revisions and results.
 
 ## Zed startup warning
 
