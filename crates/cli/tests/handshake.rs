@@ -423,6 +423,41 @@ fn zed_replay_ignores_invalid_envelopes_and_allows_shutdown() {
 }
 
 #[test]
+fn zed_replay_refreshes_a_closed_provider_before_the_first_report() {
+    let pair = Pair::new();
+    let mut c = replay_client(&pair, "Zed", true);
+    c.open(&pair, CALLER, BASE, 0);
+    let id = replay_request(&c);
+    // Disk can change after initialization even without a watcher.
+    fs::write(
+        pair.0.join(PROVIDER),
+        SPEC.split_once("abbrev pub").unwrap().0,
+    )
+    .unwrap();
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":[{"name":"pair","uri":pair.uri("")}]}));
+    let report = c.recv();
+    assert_eq!(report["method"], "textDocument/publishDiagnostics");
+    assert_eq!(report["params"]["uri"], pair.uri(CALLER));
+    assert_eq!(report["params"]["diagnostics"].as_array().unwrap().len(), 2);
+    assert!(c.finish().is_empty());
+}
+
+#[test]
+fn zed_replay_ignores_positional_response_errors() {
+    let pair = Pair::new();
+    let mut c = replay_client(&pair, "Zed", true);
+    c.open(&pair, CALLER, BASE, 0);
+    let id = replay_request(&c);
+    c.send(json!({"jsonrpc":"2.0","id":id,"error":[-32601,"not an object",null]}));
+    c.send(json!({"jsonrpc":"2.0","id":id,"result":[{"name":"pair","uri":pair.uri("")}]}));
+    let report = c.recv();
+    assert_eq!(report["method"], "textDocument/publishDiagnostics");
+    assert_eq!(report["params"]["uri"], pair.uri(CALLER));
+    assert_eq!(report["params"]["diagnostics"], json!([]));
+    assert!(c.finish().is_empty());
+}
+
+#[test]
 fn zed_replay_requires_negotiated_support() {
     let pair = Pair::new();
     for (name, folders) in [("Zed", false), ("other", true)] {

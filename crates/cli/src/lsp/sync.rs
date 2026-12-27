@@ -130,6 +130,8 @@ impl Workspace {
         if !matches!(self.replay, Replay::AwaitingFolders) || response.id != replay_id() {
             return Ok(());
         }
+        // Consume this response even if it cannot confirm the workspace.
+        self.replay = Replay::Unconfirmed;
         // Only compare with the already selected root. A response never
         // selects a new workspace or grants additional filesystem access.
         if let Ok(Value::Array(folders)) = response.response_result
@@ -137,10 +139,14 @@ impl Workspace {
             && folder["name"].is_string()
             && folder["uri"].as_str().and_then(local_path).as_ref() == Some(&self.root)
         {
+            // A closed peer may have changed on disk since initialization.
+            // Refresh it before the first warning or diagnostic is prepared.
+            self.session.apply(Event::Refresh).map_err(
+                |_| "Could not refresh the pair. Open both files or restart the language server.",
+            )?;
             self.replay = Replay::Ready;
             Ok(())
         } else {
-            self.replay = Replay::Unconfirmed;
             Err(
                 "Could not confirm the Zed workspace. Open both pair files or restart the language server.",
             )

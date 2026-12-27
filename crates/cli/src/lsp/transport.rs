@@ -199,7 +199,8 @@ fn decode(data: &[u8]) -> Option<Incoming> {
         }
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
             || obj.contains_key("params")
-            || (obj.contains_key("result") && obj.contains_key("error"))
+            // Serde also accepts a struct's fields as a positional array.
+            || obj.get("error").is_some_and(|e| !e.is_object() || obj.contains_key("result"))
         {
             return None;
         }
