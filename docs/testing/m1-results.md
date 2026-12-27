@@ -4,7 +4,7 @@
 `specs.larger` from line 26 of the Rattle caller to line 8 of the AnTT
 provider. Zed also inserted six obsolete suggestions. The IntelliJ adapter
 ran in a JVM harness. Its native build, installation and UI remain unverified.
-All trials cover one explicit pair. They make no claim about project-wide
+The product trials cover one explicit pair. They make no claim about project-wide
 navigation or proof checking.
 
 The tested product is [`0d659969ecd97a412409d44a86f5aa88fe94c508`](https://github.com/denbezrukov/rattle-tools/tree/0d659969ecd97a412409d44a86f5aa88fe94c508),
@@ -14,7 +14,7 @@ earlier development VSIX at `d7eb458`. Both versions display `0.1.0`.
 
 ## Editor matrix
 
-The Linux trials used the same two [source files](../../fixtures/m1/a) and
+The original Linux trials used the same two [source files](../../fixtures/m1/a) and
 the same release executable. The binary column links to its SHA-256.
 “Captured” counts recorded protocol connections, including restarts.
 Direct launches had no protocol recorder. The [private replay](#private-replay)
@@ -109,10 +109,69 @@ Three failures block qualification.
    Keep the trial out of normal projects.
 
 Only 37 of 125 relay connections recorded a complete stop. There were
-73 incomplete stops and 15 absent stop records. The separate direct run
-exited cleanly. The [stock extension API](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/wit/since_v0.6.0/extension.wit)
+73 incomplete stops and 15 absent stop records. In the separate direct
+run, Zed returned zero and no server remained. We did not record the
+server's exit status in that run. The [stock extension API](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/wit/since_v0.6.0/extension.wit)
 provides no veto at insertion time. Repeat these failures on a stock
 build before changing their status.
+
+### Retrying a completion
+
+In the private sample, press **Escape** after either file changes. Wait
+for current diagnostics, then use **Show Completions** (Ctrl+Space on
+Linux). Check the new list before accepting. The callers matched the
+expected text in all 100 retries. Zed can still accept an obsolete item.
+
+These follow-up runs on the same Linux build are separate from the
+matrix. Each of 100 trials made two requests, with 50 trials per opening
+order. We used Ctrl+Space for 86 retries and a custom binding for 14.
+When the list was empty, we invoked Confirm Completion directly to
+avoid inserting a newline with Enter.
+
+| Before the retry | Trials | Fresh answer | Caller after confirmation |
+| --- | ---: | --- | --- |
+| Unchanged at the dot | 14 | `larger` | `specs.larger` |
+| Provider definition removed | 58 | Empty | `specs.` |
+| Typed `other` during delay | 14 | Empty | `specs.other` |
+| Typed `larg` during delay | 14 | `larger` | `specs.larger` |
+
+A test relay applied Remove in the background. In all 58 cases the
+relay saw the updated provider report and the remaining caller error
+on line 16 before the retry. The typing trials used manual completion.
+The recorded changes and copied text showed 28 insertions and 72
+unchanged callers. Identical labels leave the selected row uncertain.
+The records cannot exclude every transient edit.
+
+A separate control ran without Rattle Tools. We used stock Zed, one
+line of Rust and a Python test server. A delayed manual suggestion
+replaced `api.other` with `api.larger` in all seven attempts, four with
+Enter. The server received no cancellation while that request was pending.
+Seven immediate insertions worked. Four explicit retries and six
+automatic cancellations preserved `other`. Each group included one
+launch through the Zed CLI. This isolates the single-file failure.
+It leaves cross-file freshness unresolved.
+
+### Checking server shutdown
+
+All 100 retries recorded a shutdown response. The relay recorded
+17 complete stops, 55 incomplete stops and 28 without a stop record.
+Six incomplete stops reported server exit code 1. Five traces ended
+in a partial line. The replay excludes those fragments from decoding.
+
+In 24 additional launches, Zed returned zero and left no server running.
+All 24 initial jumps and eight jumps after restart selected `larger`.
+We checked Linux wait results for each child PID. Twelve direct launches
+and four restarts produced 16 server processes. Two exited normally.
+**14 ended with SIGKILL**, including all eight on quit, three of four
+on Stop Language Server and three of four on Restart Language Server.
+
+In the other 12 launches and four restarts, Zed started a recorder
+that launched the server. All 16 recorders ended with SIGKILL. Their
+servers' exit statuses are unknown. All 16 recorders logged a shutdown
+reply and five logged forwarding `exit`.
+[Zed's shutdown sequence](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/lsp/src/lsp.rs#L1204-L1272)
+can send a kill signal after queuing `exit`. A process may already
+have exited when the signal is sent. Tracing can affect timing.
 
 ## IntelliJ IDEA
 
@@ -240,6 +299,14 @@ an editor.
 | [Zed](#zed) | `zed/completion.json`, `zed/restarts.json`, `zed/back-after/`, `zed/windows/` |
 | [IntelliJ IDEA](#intellij-idea) | `intellij/run/totals.json`, `intellij/run/traces/`, `intellij/gradle-*.log` |
 | Timing and images | `timings/1a.jsonl` through `timings/3b.jsonl` with matching metadata, `screens/` |
+
+The follow-up archives use the same private procedure. Check SHA-256
+before extraction. Run each command inside its own extracted directory.
+
+| Archive | SHA-256 | Offline replay |
+| --- | --- | --- |
+| `rattle-tools-zed-refresh-0d65996.zip` | `6b1c6297050493dd41d24f8e443f206f2980c35dad6362f4328d94744876250d` | `python3 -I -B verify.py --controls` |
+| `zed-completion-control.zip` | `09ec6df097d08c5208f8ad8ba63c208857089fab2f047920fdaae0a4168f8f6f` | `python3 -I -B verify.py` |
 
 The external report check refused an incomplete inventory when a required
 row or result was removed from a disposable copy. Restoring the report
