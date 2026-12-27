@@ -108,7 +108,9 @@ class Startup:
     def observe(self, client, message):
         key = message.get("id")
         if client:
-            if message.get("method") == "initialize" and self.request_id is None:
+            # Initialization is serial. A failed request can be corrected
+            # on this connection, even after an error with a null ID.
+            if message.get("method") == "initialize" and self.notice is None:
                 if type(key) not in (str, int):
                     raise ValueError
                 self.request_id = key

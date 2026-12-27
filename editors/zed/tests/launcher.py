@@ -28,6 +28,8 @@ RESULT = {
         "positionEncoding": "utf-16",
     },
 }
+BAD_REQUEST = frame(id="first", method="initialize", params={"clientInfo": ["Zed"]})
+REJECT = frame(id="first", error={"code": -32602, "message": "Invalid parameters"})
 REQUEST = frame(id=0, method="initialize", params={"clientInfo": {"name": "Zed"}})
 READY = frame(method="initialized", params={})
 NOISE = frame(method="window/logMessage", params={"type": 3, "message": "🦀"})
@@ -40,6 +42,10 @@ def fake_server():
     assert sys.argv[1:] == ["lsp", "--pair"]
     assert Path.cwd().name == "pair"
     wire = sys.stdin.buffer
+    if Path(__file__).with_name("retry").exists():
+        assert wire.read(len(BAD_REQUEST)) == BAD_REQUEST
+        sys.stdout.buffer.write(REJECT)
+        sys.stdout.buffer.flush()
     assert wire.read(len(REQUEST)) == REQUEST
     reply = Path(__file__).with_name("response").read_bytes()
     if Path(__file__).with_name("early").exists():
@@ -91,12 +97,17 @@ class Trial(unittest.TestCase):
         self.command = [command, "lsp", "--pair"]
 
     def exchange(self, result, warn):
-        other = frame(id="0", result=RESULT if warn else {})
+        other = frame(id="0", error={"code": -32600, "message": "Other request"})
+        other += frame(id="0", result=RESULT if warn else {})
         response = other + frame(id=0, result=result)
         self.server.with_name("response").write_bytes(response)
         with subprocess.Popen(self.command, cwd=self.pair, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
+                if self.server.with_name("retry").exists():
+                    proc.stdin.write(BAD_REQUEST)
+                    proc.stdin.flush()
+                    self.assertEqual(read_exact(proc.stdout, len(REJECT)), REJECT)
                 for chunk in (REQUEST[:7], REQUEST[7:-1], REQUEST[-1:]):
                     proc.stdin.write(chunk)
                     proc.stdin.flush()
@@ -130,6 +141,13 @@ class Trial(unittest.TestCase):
                     proc.kill()
 
     def test_missing_completion_warns(self):
+        result = copy.deepcopy(RESULT)
+        del result["capabilities"]["completionProvider"]
+        self.exchange(result, True)
+
+    def test_corrected_initialize_uses_the_new_id(self):
+        self.server.with_name("retry").touch()
+        self.exchange(RESULT, False)
         result = copy.deepcopy(RESULT)
         del result["capabilities"]["completionProvider"]
         self.exchange(result, True)
