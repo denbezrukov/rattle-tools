@@ -12,9 +12,10 @@ The required macOS arm64 editor trials and timing baseline are still pending.
 
 ## Check the sample
 
-From the repository root, use [Rust 1.100.1](rust-toolchain.toml) with a
-native linker. Run `cargo fetch --locked` while connected to stage the
-dependencies. Then disconnect and run
+This example was tested on Linux x86-64. Pair loading requires Unix.
+Use [Rust 1.100.1](rust-toolchain.toml) and a native linker. From the
+repository root, run `cargo fetch --locked` while connected to stage
+the dependencies. Then disconnect and run
 
 ```sh
 cargo run --quiet --locked --offline --release -p rattle-tools --bin rattle-tools -- \
@@ -38,7 +39,7 @@ server built from the same checkout. Keep Auto Save off.
 | [IntelliJ IDEA](editors/intellij/README.md) | The Kotlin adapter ran in a JVM harness. The native IDEA build, installation and UI remain unverified. |
 
 On line 26 of [the caller](fixtures/m1/a/src/lib.rt#L26), use **Go to Definition**
-on `larger`. It should select the name on line 8 of
+on `larger`. The target is the declaration on line 8 of
 [the specification](fixtures/m1/a/specs/Lib.antt#L8).
 In your copy, delete lines 8 and 9 of the specification without saving.
 Look for two errors on caller lines 16 and 26. Undo to clear them.
