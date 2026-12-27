@@ -1,10 +1,139 @@
 # M1 editor results
 
 **M1 remains open.** On Linux x86-64, VS Code handled the two-file
-workflow. Zed can still apply stale suggestions, silently lose completion
-support and use a command selected by a trusted project. Native IntelliJ
-IDEA, all three macOS arm64 editor trials, native timing and human
-sign-off remain outstanding.
+workflow. The private Zed launcher now warns if the server starts
+without dot completion. Zed can still insert a stale suggestion, show
+a check mark before errors return or run a command selected by a
+trusted project. Native IntelliJ IDEA, all three macOS arm64 editor
+trials, native timing and human sign-off remain outstanding.
+
+## Zed startup warning
+
+On 27 December 2026, we tested the merge of [PR #34](https://github.com/denbezrukov/rattle-tools/pull/34)
+at [`2f92d3de143bd1ce4581b1e1bffd3c5211cb3d89`](https://github.com/denbezrukov/rattle-tools/tree/2f92d3de143bd1ce4581b1e1bffd3c5211cb3d89).
+The Git tree was `e897ec794602be1a0a6c6aee4ade50455972e59f`.
+Use the [private profile](../../editors/zed/README.md#open-the-sample)
+only with its inspected sample. The launcher checks the reply on Zed’s
+own connection. If a feature is missing, [restore the matching server](../../editors/zed/README.md#check-a-startup-warning)
+and run **Restart Language Server**. After editing either file,
+[dismiss old suggestions](#when-zed-keeps-an-old-suggestion) with
+Escape and request a new list with Ctrl+Space.
+
+The Linux startup trials used 44 fresh profiles across both opening
+orders on Stable 1.33.0 (403) and Preview 1.34.0 (404).
+
+| Trial | Observed result |
+| --- | --- |
+| 4 replies with completion removed by the test relay | 4 visible warnings. Coloring and definitions still worked. Restoring the feature and restarting brought back completion. |
+| 4 ordinary starts and 8 healthy restarts | No warning on the sampled screens. Both errors returned after all 4 restarts with a dirty provider. |
+| 4 missing executables | **Show error** named the server and setup script. Restoring the file and restarting recovered navigation. |
+| 4 direct launches without the relay | F12 selected the six bytes of `larger` on line 8. |
+| 28 settings checks with both executable paths absent | 16 conflicts refused. 12 attempts used the expected arguments. No command ran. |
+
+All 8 dot-triggered insertions and undos matched the expected text.
+All 20 recorded connections replied to `shutdown`. In 12, the relay
+forwarded `exit` and confirmed a successful server wait. The other
+8 exit statuses are unknown. Separately, Zed logged an application
+quit timeout in all 16 live profiles.
+
+### Linux recheck for PR #34
+
+**Zed restarts.** With the definition removed but unsaved, we ran
+50 restarts per opening order in each build. We delayed the second
+open by at least 650 ms in 40 of the 200 restarts. The server sent
+no caller reports before both opens. All 200 early shortcuts needed
+a retry. The first request in each case found no target and both
+errors returned. With only the caller open, both builds found the
+saved definition. The [ordering limits](#zed-restart-fix) still apply.
+
+All 200 paired restarts recorded a shutdown reply. We saw a forwarded
+`exit` and a successful server wait in 76 Stable and 64 Preview cases.
+Five servers exited with status 1. The other 55 statuses are unknown.
+
+In 100 separate restarts without a relay, 50 per build, every run
+showed a check mark while both error underlines were missing. Both
+underlines returned every time. We saw no such gap in 20 intervals
+without a restart. These screen samples cannot measure the exact
+duration or rule out changes between samples.
+
+**Zed edits.** We saw six failures in 14 recorded trials on Stable.
+With automatic completion off, two delayed suggestions replaced a
+newly typed prefix. Four more insertions used an obsolete name after
+a background edit in the other buffer. We dismissed one ambiguous
+match without testing acceptance.
+
+In 20 separate trials without the relay on Stable and Preview, we
+changed the specification on disk in 16 disposable copies while a menu
+was open. Accepting the old item inserted `larger` in all eight attempts.
+After Escape and a fresh request, all eight retries inserted `greater`.
+All four controls with the original file inserted `larger`. Both builds
+warned about a missing file in two further trials. Restoring it brought
+back navigation.
+
+In four move and rename trials, we saw 44 exact selections, eight
+expected misses and four insertions of `greater`. In two Stable windows
+sharing the same disk files, all 100 jumps and 100 expected misses
+matched the unsaved state in the right window. Only one of the two
+relays recorded a complete stop.
+
+**VS Code 1.151.1.** Across 100 cases we saw 16 insertions with undo
+and 18 delayed suggestions. In a separate check, all 100 discards
+allowed a jump. The server saw the unsaved change in 51 cases. In the
+other 49 it saw only the restored text. Two windows made 200 correct
+decisions on the same pair. We saw an early clear on the wire in
+four of 100 delayed restarts. The adapter retained both errors in the
+observed diagnostic events.
+
+Two extra runs stopped because the test checked for the recorder’s
+exit as soon as it logged a successful server wait. We kept both
+failures. A separate check that waited for both processes passed.
+In 100 more starts with completion withheld, no document opened
+on the connection. Restoring completion brought back navigation.
+
+**IntelliJ IDEA 2026.1.4.** The Kotlin adapter ran in 1,135 JVM
+harness sessions with the Rust server. The harness detected seven
+deliberate faults. All 15 policy tests passed. The native Gradle
+tasks `test`, `buildPlugin` and `runIde` stopped at the missing SDK.
+We ran no native IDEA session.
+
+**Engine.** All 256 tests passed in both debug and release.
+The six CLI cases matched twice. The macOS arm64 target passed
+`cargo check`. Six Linux trials collected 6,000 warm measurements.
+For the same binary, 25 of 30 paired p95 comparisons differed by more than 10%.
+These timings cannot establish the native Mac baseline.
+
+### Private evidence for PR #34
+
+Rebuilding reproduced the reviewed server and all 23 Zed package files.
+The new VSIX matched the 242 names, contents and file attributes in
+the corrected package (`6aec94f…`) and three later builds. All
+timestamps changed. The entry order matched the preceding build
+(`3c2d6ae…`) and differed from the other three.
+Check the SHA-256 values before extraction. Keep the recordings private.
+
+```text
+c59265c754cb25f22d75e5a117589af7e0ed8de941252462b57040e7d9f97520  rattle-tools
+4e02303a8142e3cfb18864e3d7329646d784e8011471bd446ece00b66272917c  launch.py
+47187613dee56569a4e9747ecd6c60879488b171e5ffe1a1d259971dcfef6fd6  extension.wasm
+addc6f8dca0da670915fc502ec1dccbb1c3858f0c78c4f2374f82694ee5fd646  rattle-tools-zed-35c60a3.zip
+98b8f196b648c99007790a0e0038078733936c87cc0c39c2c531be8b81d60e66  rebuilt VSIX
+2f92a4fa25f447c6161ccd897e84e107a8ecb9fc41f9e58f8f8480486228d838  rattle-tools-zed-restarts-2f92d3d.zip
+27033a278bc9601bfa795e49781963b55155c79f58f59513d7edf5094e476c29  rattle-tools-integration-2f92d3d.zip
+```
+
+With Python 3.11 or newer, run `python3 -I -B verify.py --controls`
+inside the integration archive. See `zed/startup` for the warnings.
+Across all 47 recorded Zed connections in `connections.json`, including
+the 20 startup connections above, we saw 47 shutdown replies and
+31 complete stops. Four servers exited with status 1. The other
+12 exit statuses are unknown.
+
+Run `python3 -I -B verify.py stable` and `python3 -I -B verify.py preview`
+inside the restart archive. The Stable caller-only control appears
+in both archives. Count it once.
+
+The sections below describe earlier revisions. Reports of silent
+startup without completion apply to builds before PR #34.
 
 ## Zed launch settings
 
