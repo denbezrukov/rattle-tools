@@ -94,8 +94,11 @@ a compatible build.
 The launcher forwards the original messages. During startup it accepts
 UTF-8 JSON with up to 8 KiB of headers and 1 MiB per body. After Zed
 sends `initialized`, it copies the streams without inspecting documents.
-It keeps no transcript. Keep the server, settings and test tools outside
-the pair. Exit this Zed instance before removing the private directory.
+It keeps no transcript. If either side closes the server’s input, the
+launcher allows up to three seconds for final replies. It returns the
+server’s exit code, or 128 plus the signal number if a signal stopped
+the server. Keep the server, settings and test tools outside the pair.
+Exit this Zed instance before removing the private directory.
 
 ## Build offline
 
@@ -155,8 +158,9 @@ sample and eight more cases. It checks the byte intervals [358, 427)
 and [722, 751) and rejects both whole blocks.
 
 The launcher tests use a temporary private profile and a local test
-server. They exercise fragmented messages, shutdown with the client pipe
-still open, incompatible replies and the quiet control.
+server. They exercise fragmented messages, corrected requests, shutdown
+with the client pipe still open, a final reply during an edit, incompatible
+replies and the quiet control.
 
 For the desktop checks, follow the [editor runbook](https://github.com/denbezrukov/rattle-tools/blob/52bad1c61dd116e5495747aa7d7cf3c29437163a/docs/testing/m1-editors.md).
 Use a new private trial for each test. To use the test relay,

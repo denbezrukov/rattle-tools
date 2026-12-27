@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ REQUEST = frame(id=0, method="initialize", params={"clientInfo": {"name": "Zed"}
 READY = frame(method="initialized", params={})
 NOISE = frame(method="window/logMessage", params={"type": 3, "message": "🦀"})
 DOCUMENT = frame(method="textDocument/didOpen", params={"textDocument": {"text": "é" * 80000}})
+FINAL = frame(method="window/logMessage", params={"type": 1, "message": "last" * 40000})
 STOP = frame(id=7, method="shutdown")
 EXIT = frame(method="exit")
 
@@ -48,19 +50,44 @@ def fake_server():
         sys.stdout.buffer.flush()
     assert wire.read(len(REQUEST)) == REQUEST
     reply = Path(__file__).with_name("response").read_bytes()
+    if Path(__file__).with_name("terminate").exists():
+        signal.raise_signal(signal.SIGTERM)
     if Path(__file__).with_name("early").exists():
         sys.stdout.buffer.write(reply)
         sys.exit(19)
+    if Path(__file__).with_name("terminal").exists():
+        sys.stdout.buffer.write(reply)
+        sys.stdout.buffer.flush()
+        assert wire.read(len(READY)) == READY
+        # The client is still sending the document. Refuse the rest before
+        # writing a final message larger than a pipe in the other direction.
+        os.close(wire.fileno())
+        sys.stdout.buffer.write(FINAL)
+        sys.stdout.buffer.flush()
+        sys.exit(19)
     # A server request can even share the client's initialize ID.
-    for block in (NOISE, frame(id=0, method="progress"), reply[:10], reply[10:]):
+    for block in (NOISE, frame(id=0, method="progress"), reply, NOISE[:10]):
         sys.stdout.buffer.write(block)
         sys.stdout.buffer.flush()
     assert wire.read(len(READY)) == READY
+    # The notification cannot be completed before the client acknowledges.
+    sys.stdout.buffer.write(NOISE[10:])
+    sys.stdout.buffer.flush()
     assert wire.read(len(DOCUMENT)) == DOCUMENT
     assert wire.read(len(STOP)) == STOP
     sys.stdout.buffer.write(frame(id=7, result=None))
     sys.stdout.buffer.flush()
     assert wire.read(len(EXIT)) == EXIT
+
+
+def send(pipe, data):
+    end = time.monotonic() + 5
+    pending = memoryview(data)
+    while pending:
+        if not select.select([], [pipe], [], max(0, end - time.monotonic()))[1]:
+            raise TimeoutError("launcher stopped reading")
+        count = os.write(pipe.fileno(), pending[:select.PIPE_BUF])
+        pending = pending[count:]
 
 
 def read_exact(pipe, size):
@@ -105,17 +132,14 @@ class Trial(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 if self.server.with_name("retry").exists():
-                    proc.stdin.write(BAD_REQUEST)
-                    proc.stdin.flush()
+                    send(proc.stdin, BAD_REQUEST)
                     self.assertEqual(read_exact(proc.stdout, len(REJECT)), REJECT)
                 for chunk in (REQUEST[:7], REQUEST[7:-1], REQUEST[-1:]):
-                    proc.stdin.write(chunk)
-                    proc.stdin.flush()
+                    send(proc.stdin, chunk)
                 prefix = NOISE + frame(id=0, method="progress") + response
                 self.assertEqual(read_exact(proc.stdout, len(prefix)), prefix)
                 self.assertFalse(select.select([proc.stdout], [], [], 0.03)[0])
-                proc.stdin.write(READY + DOCUMENT + STOP)
-                proc.stdin.flush()
+                send(proc.stdin, READY)
                 if warn:
                     header = bytearray()
                     while not header.endswith(b"\r\n\r\n"):
@@ -129,10 +153,11 @@ class Trial(unittest.TestCase):
                     self.assertIn("restart", text)
                     if "completionProvider" not in result["capabilities"]:
                         self.assertIn("completion", text)
+                self.assertEqual(read_exact(proc.stdout, len(NOISE)), NOISE)
+                send(proc.stdin, DOCUMENT + STOP)
                 reply = frame(id=7, result=None)
                 self.assertEqual(read_exact(proc.stdout, len(reply)), reply)
-                proc.stdin.write(EXIT)
-                proc.stdin.flush()
+                send(proc.stdin, EXIT)
                 self.assertEqual(proc.wait(timeout=5), 0)  # Keep stdin open.
                 self.assertEqual(proc.stdout.read(), b"")
                 self.assertEqual(proc.stderr.read(), b"")
@@ -187,6 +212,30 @@ class Trial(unittest.TestCase):
         self.assertEqual(run.returncode, 19)
         self.assertEqual(run.stdout, error)
         self.assertEqual(run.stderr, b"")
+
+    def test_final_response_survives_closed_server_input(self):
+        self.server.with_name("terminal").touch()
+        reply = frame(id=0, result=RESULT)
+        self.server.with_name("response").write_bytes(reply)
+        with subprocess.Popen(self.command, cwd=self.pair, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                send(proc.stdin, REQUEST)
+                self.assertEqual(read_exact(proc.stdout, len(reply)), reply)
+                out, err = proc.communicate(READY + DOCUMENT, timeout=5)
+                self.assertEqual(proc.returncode, 19)
+                self.assertEqual(err, b"")
+                self.assertEqual(len(out), len(FINAL))
+                self.assertEqual(out, FINAL)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    def test_signalled_server_reports_shell_status(self):
+        self.server.with_name("terminate").touch()
+        run = self.early_exit(b"")
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM)
+        self.assertEqual((run.stdout, run.stderr), (b"", b""))
 
     def test_invalid_startup_is_bounded_and_private(self):
         for bad in [

@@ -134,6 +134,14 @@ def forward(server):
     pending = {to_server: bytearray(), to_zed: bytearray()}
     startup = Startup(to_zed, to_server)
     deadline = None
+
+    def close_input():
+        # No more requests can be delivered. Allow a bounded final reply.
+        del routes[client]
+        pending[to_server].clear()
+        server.stdin.close()
+        return time.monotonic() + 3
+
     while True:
         readers = [src for src, dst in routes.items() if not pending[dst]]
         writers = [dst for dst, data in pending.items() if data]
@@ -143,7 +151,15 @@ def forward(server):
             raise TimeoutError
         for dst in writable:
             # Even a writable pipe can block on a larger write.
-            count = os.write(dst, pending[dst][:select.PIPE_BUF])
+            try:
+                count = os.write(dst, pending[dst][:select.PIPE_BUF])
+            except BrokenPipeError:
+                if dst != to_server:
+                    raise
+                # A server can close its input before we have read its last
+                # diagnostic. Keep forwarding its output and reap its status.
+                deadline = close_input()
+                continue
             del pending[dst][:count]
         for src in readable:
             dst = routes[src]
@@ -155,10 +171,7 @@ def forward(server):
             elif src != client:
                 return
             else:
-                # Give the server time to finish its last reply after EOF.
-                del routes[client]
-                server.stdin.close()
-                deadline = time.monotonic() + 3
+                deadline = close_input()
 
 
 def main():
@@ -175,7 +188,8 @@ def main():
                           stdout=subprocess.PIPE) as child:
         try:
             forward(child)
-            return child.wait(timeout=3)
+            status = child.wait(timeout=3)
+            return status if status >= 0 else 128 - status
         finally:
             if child.poll() is None:
                 child.kill()
