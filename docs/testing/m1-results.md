@@ -108,6 +108,46 @@ directory with Python 3.11 or later. A passing replay preserves the failures.
 3d6cefe70ddd67fe0cb51f472edfca87767f15bb4494808c3de314f4a4dfbb50  rattle-tools-zed-completion-398ef66-v2.zip
 ```
 
+### When errors disappear during a Zed restart
+
+In the private sample, delete lines 8 and 9 of `specs/Lib.antt` without
+saving. Switch to `src/lib.rt` and wait for both errors. Run **Restart
+Language Server**. Zed can briefly show a check mark even though both
+calls are still wrong. Wait for the underlines on lines 16 and 26 to
+return. Navigation should still fail. Undo the deletion in the
+specification to restore the jump.
+
+We sampled the Linux display in a new set of private trials on Stable 403
+and Preview 404 with the PR #30 product. These are separate from the
+200 restarts above. Each connection type used four windows, one per
+build and file opening order, with 25 restarts per window.
+
+- **Direct.** We saw a check mark during all 100 restarts and both
+  underlines disappear during 98. In 87 we saw both changes in the same
+  screen read. In 11 we saw them at different times. In two we caught
+  only the check mark. All 20 control intervals without a restart kept
+  both errors visible.
+- **With a test relay.** All 100 restarts showed both changes together
+  before the test harness sent the new caller report to Zed. The old
+  server's last caller report and the new server's first both contained
+  the two errors. The test held 80 initialization replies and also delayed
+  the second open in 40 of those restarts. All 100 replacement servers
+  replied to shutdown. The relay recorded 37 complete stops, three exit
+  statuses of 1 and 60 without an exit status.
+
+Both errors returned after every restart. Sampling can miss short changes.
+Zed [removes diagnostics](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs#L13414-L13473)
+when it stops a server. The [Preview code](https://github.com/zed-industries/zed/blob/2e0f5ba9d5d3fadcd7470c37b5d102c14088e656/crates/project/src/lsp_store.rs#L13414-L13473)
+does the same. The [server fix](#zed-restart-fix) leaves the display issue
+open. Zed still fails the restart check.
+
+Verify this private archive before extraction. Run
+`python3 -I -B verify.py --controls` inside it with Python 3.11 or later.
+
+```text
+0152f63d247c401cf50ca8a9e6c3776d40fddf61fd3d8c29245a74594b2e03cc  rattle-tools-zed-display-398ef66.zip
+```
+
 ### Integrated Linux checks
 
 | Client | Recorded scope | Results |
