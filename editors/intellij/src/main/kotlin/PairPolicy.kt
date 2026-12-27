@@ -144,6 +144,9 @@ internal class Reports<D : Any> {
         } else callers.closing()
     }
 
+    fun canComplete(document: D, caller: Buffer<D>, provider: Buffer<D>?): Boolean =
+        document === caller.document && ready(caller, provider)
+
     @Synchronized
     fun ready(caller: Buffer<D>?, provider: Buffer<D>?): Boolean {
         if (!callers.current(caller)) return false

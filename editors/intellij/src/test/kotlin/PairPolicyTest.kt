@@ -172,6 +172,34 @@ class PairPolicyTest {
         assertTrue(gate.accept(Member.CALLER, null, null, null))
     }
 
+    @Test fun onlyTheLiveCallerCanRequestCompletion() {
+        data class Page(val text: String)
+        val gate = Reports<Page>()
+        val caller = Buffer(Page("specs."), 1)
+        val provider = Buffer(Page("abbrev pub larger"), 1)
+        val copy = Buffer(caller.document.copy(), 1)
+
+        gate.opening(Member.CALLER, caller.document, 0)
+        assertTrue(gate.canComplete(caller.document, caller, null))
+        assertFalse(gate.canComplete(copy.document, caller, null))
+
+        gate.opening(Member.PROVIDER, provider.document, 0)
+        assertFalse(gate.canComplete(caller.document, caller, provider))
+        assertTrue(gate.accept(Member.PROVIDER, 1, caller, provider))
+        assertTrue(gate.canComplete(caller.document, caller, provider))
+        assertFalse(gate.canComplete(provider.document, caller, provider))
+        assertFalse(gate.canComplete(copy.document, caller, provider))
+        assertFalse(gate.canComplete(caller.document, caller, Buffer(provider.document, 2)))
+
+        // Reopening the same text and version must not revive the old editor.
+        gate.closing(Member.CALLER)
+        gate.opening(Member.CALLER, copy.document, 1)
+        assertFalse(gate.canComplete(copy.document, copy, provider))
+        assertFalse(gate.accept(Member.CALLER, null, copy, provider))
+        assertTrue(gate.canComplete(copy.document, copy, provider))
+        assertFalse(gate.canComplete(caller.document, copy, provider))
+    }
+
     @Test fun delayedBatchCannotOutliveDiscard() {
         val caller = Buffer(Any(), 5)
         val provider = Buffer(Any(), 7)
