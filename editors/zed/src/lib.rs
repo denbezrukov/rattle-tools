@@ -40,7 +40,7 @@ fn completion_label(name: String) -> zed::CodeLabel {
         filter_range: (0..name.len()).into(),
         spans: vec![
             zed::CodeLabelSpan::literal(name, None),
-            zed::CodeLabelSpan::literal("   Request again after edits", None),
+            zed::CodeLabelSpan::literal("   Esc then Ctrl+Space after edits or restart", None),
         ],
     }
 }
@@ -164,7 +164,7 @@ mod tests {
                 panic!("expected a name and a reminder");
             };
             assert_eq!(label.text, name);
-            assert!(note.text.contains("after edits"));
+            assert_eq!(note.text, "   Esc then Ctrl+Space after edits or restart");
         }
     }
 

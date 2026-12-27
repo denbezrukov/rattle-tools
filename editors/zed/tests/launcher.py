@@ -254,6 +254,24 @@ class Trial(unittest.TestCase):
                 self.assertNotIn(b"Traceback", run.stderr)
                 self.assertNotIn(b"private", run.stderr)
 
+    def test_refresh_only_in_a_new_rattle_profile(self):
+        sample = self.pair.parent
+        keymap = sample / "profile/config/keymap.json"
+        self.assertTrue(keymap.is_file(), "missing private completion shortcut")
+        self.assertEqual(json.loads(keymap.read_text(encoding="utf-8")), [{
+            "context": "Editor && mode == full && extension == rt && showing_completions",
+            "bindings": {"ctrl-space": ["workspace::SendKeystrokes", "escape ctrl-space"]},
+        }])
+
+        existing = b'[{"bindings": {"ctrl-space": "editor::ShowCompletions"}}]\n'
+        keymap.write_bytes(existing)
+        retry = subprocess.run(
+            [sys.executable, "-IB", PACKAGE / "trial.py", self.server, sample],
+            capture_output=True, timeout=5,
+        )
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertEqual(keymap.read_bytes(), existing)
+
     def test_fixed_command_and_private_setup(self):
         for argv, cwd in [(self.command[:1], self.pair), (self.command, self.pair.parent)]:
             run = subprocess.run(argv, cwd=cwd, input=b"", capture_output=True, timeout=5)
