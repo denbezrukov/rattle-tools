@@ -35,8 +35,16 @@ server built from the same checkout. Keep Auto Save off.
 | Setup guide | What the Linux trials showed |
 | --- | --- |
 | [VS Code](editors/vscode/README.md) | Navigation, completion and live diagnostics worked. Use the [corrected extension](https://github.com/denbezrukov/rattle-tools/pull/24) in an empty extensions directory. Discard the earlier VSIX from `d7eb458`. Both display `0.1.0`. |
-| [Zed](editors/zed/README.md) | Use the private profile only with the sample. A trusted project can bypass the [launch check](docs/testing/m1-results.md#zed-launch-settings). If a [startup warning](editors/zed/README.md#check-a-startup-warning) appears, restore the matching server and restart. Wait for [fresh diagnostics](docs/testing/m1-results.md#when-errors-disappear-during-a-zed-restart) even with a check mark. All [200 early jumps](docs/testing/m1-results.md#linux-recheck-for-pr-34) needed a retry. After edits in either file, close [stale suggestions](docs/testing/m1-results.md#when-zed-keeps-an-old-suggestion) with Escape and retry with Ctrl+Space. |
-| [IntelliJ IDEA](editors/intellij/README.md) | The Kotlin adapter ran in a JVM harness. The native IDEA build, installation and UI remain unverified. |
+| [Zed](editors/zed/README.md) | Use a new private profile only with the sample. A trusted project can bypass the [launch check](docs/testing/m1-results.md#zed-launch-settings). For a [startup warning](editors/zed/README.md#check-a-startup-warning), restore the matching server and restart. |
+| [IntelliJ IDEA](editors/intellij/README.md) | The [Kotlin adapter](docs/testing/m1-results.md#intellij-completion) now limits completion to the current Rattle caller in JVM tests. The native build, installation and editor UI remain unverified. |
+
+**In Zed, [refresh the list](editors/zed/README.md#refresh-an-open-suggestion)
+after editing either file or restarting the server.** A visible suggestion
+can still insert the old name. In a new trial profile, press Ctrl+Space
+and wait for a fresh match. In older profiles, press Escape first.
+If the list stays closed, Enter can add a newline. After a restart,
+wait for both files to reopen and retry the jump. A check mark can appear
+[before the errors return](docs/testing/m1-results.md#when-errors-disappear-during-a-zed-restart).
 
 On line 26 of [the caller](fixtures/m1/a/src/lib.rt#L26), use **Go to Definition**
 on `larger`. The target is the declaration on line 8 of
