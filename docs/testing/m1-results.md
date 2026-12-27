@@ -78,12 +78,13 @@ the files in both orders on both channels and tested writing in place
 and replacing the file. Zed inserted the old name in all eight trials
 without a retry and the new name in all eight retries. Four unchanged
 controls inserted `larger`. Retrying cannot guarantee freshness.
-The CLI still reported both missing names after the rename because
-it read the saved caller.
+After the rename and before we pressed Enter, the CLI flagged both
+uses of `larger` in the saved caller.
 
 In two other direct launches a missing specification triggered a warning.
-Restoring the file enabled both jumps without a restart. Missing completion
-support still produced no automatic warning in the Server Info checks.
+After we restored and opened the file, both jumps worked without a
+server restart. The Server Info checks still showed no automatic
+warning for missing completion support.
 
 In 28 separate sessions a test relay held the first completion reply.
 We used Zed’s Confirm Completion action. A controlled unsaved rename to
@@ -104,7 +105,7 @@ before extraction. Run `python3 -I -B verify.py` inside the extracted
 directory with Python 3.11 or later. A passing replay preserves the failures.
 
 ```text
-86d3e51b85d567bcba178bc13afc8db6f4fbb5cd2ffb4af1f3050e2866688985  rattle-tools-zed-completion-398ef66.zip
+3d6cefe70ddd67fe0cb51f472edfca87767f15bb4494808c3de314f4a4dfbb50  rattle-tools-zed-completion-398ef66-v2.zip
 ```
 
 ### Integrated Linux checks
