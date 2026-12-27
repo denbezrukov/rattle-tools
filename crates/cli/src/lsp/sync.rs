@@ -14,8 +14,8 @@ const ROOT_REQUIRED: &str = "Select one local file workspace for the Rattle pair
 const INVALID_ROOT: &str =
     "Use an absolute local file URI without dot segments, queries or fragments.";
 
-// Zed 1.33 queues the existing buffers in one foreground update. Its
-// workspaceFolders handler runs on that same executor, so a response to a
+// Zed 1.33 and Preview 1.34 queue the existing buffers in one foreground
+// update. The workspaceFolders handler runs there too, so a response to a
 // request sent after the first open follows the batch on the stdio stream.
 // LSP alone makes no such guarantee. Never use a timer to infer a closed peer.
 enum Replay {
@@ -92,9 +92,11 @@ impl Workspace {
         Ok(Self {
             root,
             session: Session::new(pair),
-            replay: if params.pointer("/clientInfo/name").and_then(Value::as_str) == Some("Zed")
-                && params.pointer("/capabilities/workspace/workspaceFolders")
-                    == Some(&Value::Bool(true))
+            replay: if matches!(
+                params.pointer("/clientInfo/name").and_then(Value::as_str),
+                Some("Zed" | "Zed Preview")
+            ) && params.pointer("/capabilities/workspace/workspaceFolders")
+                == Some(&Value::Bool(true))
             {
                 Replay::FirstOpen
             } else {

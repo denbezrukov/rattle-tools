@@ -325,13 +325,19 @@ fn replay_query(c: &mut Client, pair: &Pair, method: &str) -> Value {
 
 #[test]
 fn zed_replay_waits_for_unsaved_peer_in_either_order() {
+    for name in ["Zed", "Zed Preview"] {
+        replay_unsaved_pair(name);
+    }
+}
+
+fn replay_unsaved_pair(name: &str) {
     let pair = Pair::new();
     let removed = SPEC.split_once("abbrev pub").unwrap().0;
     for (first, second) in [
         ((CALLER, BASE), (PROVIDER, removed)),
         ((PROVIDER, removed), (CALLER, BASE)),
     ] {
-        let mut c = replay_client(&pair, "Zed", true);
+        let mut c = replay_client(&pair, name, true);
         c.open(&pair, "src/lib.rs", "unrelated", 0);
         c.open(&pair, first.0, first.1, 0);
         let id = replay_request(&c);
@@ -460,7 +466,12 @@ fn zed_replay_ignores_positional_response_errors() {
 #[test]
 fn zed_replay_requires_negotiated_support() {
     let pair = Pair::new();
-    for (name, folders) in [("Zed", false), ("other", true)] {
+    for (name, folders) in [
+        ("Zed", false),
+        ("Zed Preview", false),
+        ("Zed Example", true),
+        ("other", true),
+    ] {
         let mut c = replay_client(&pair, name, folders);
         c.open(&pair, CALLER, BASE, 0);
         let answer = replay_query(&mut c, &pair, "textDocument/definition");
