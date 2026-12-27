@@ -94,11 +94,15 @@ a compatible build.
 The launcher forwards the original messages. During startup it accepts
 UTF-8 JSON with up to 8 KiB of headers and 1 MiB per body. After Zed
 sends `initialized`, it copies the streams without inspecting documents.
-It keeps no transcript. If either side closes the server’s input, the
-launcher allows up to three seconds for final replies. It returns the
-server’s exit code, or 128 plus the signal number if a signal stopped
-the server. Keep the server, settings and test tools outside the pair.
-Exit this Zed instance before removing the private directory.
+It keeps no transcript.
+
+Once the launcher reads the end of Zed’s input or detects a broken pipe
+while writing to the server, it allows up to three seconds for final
+replies. A stalled server can delay detection. If the exchange finishes,
+the launcher returns the server’s exit code or, for termination by a
+signal, 128 plus the signal number. Keep the server, settings and test
+tools outside the pair. Exit this Zed instance before removing the
+private directory.
 
 ## Build offline
 
