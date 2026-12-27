@@ -9,14 +9,20 @@ checking, workspace discovery, formatting or automatic fixes.
 ## Open the sample
 
 Use Python 3.11 or newer. The tested setup uses Linux x86-64,
-Zed 1.33.0 and Python 3.13.5. Build the matching `rattle-tools` 0.1.0
-server and the extension from the same revision, as described below.
-Keep the executable outside the package.
-Use a trusted local build or verify the archive before running its scripts.
+Zed 1.33.0 Stable or 1.34.0 Preview and Python 3.13.5. Build the matching
+`rattle-tools` 0.1.0 server and the extension from the same revision.
+Keep the executable outside the package. Use a trusted local build or
+verify the archive before running its scripts.
 The checksums inside the package can detect accidental changes.
+
+Use a trusted Python installation outside the package. Its resolved path
+must be at most 119 bytes and contain no whitespace. The launcher uses
+this path in its interpreter line. Keep that installation available.
+The server and trial paths may contain spaces.
 
 From the package directory, supply an absolute path to the executable
 and a new directory in a private location outside any existing project.
+The profile needs a filesystem that permits running local scripts.
 
 ```sh
 python3 -I -B trial.py "/absolute/path/to/rattle-tools" "$HOME/rattle-zed-trial"
@@ -58,20 +64,45 @@ Do the same if the settings cannot be read. Leave the binary setting
 unset.
 
 The preparation step copies only the reviewed pair. It keeps both the
-server path and the expected root in the profile's extension work
-directory. Zed gets the command `lsp --pair` with no shell or server
-download. The profile keeps Auto Save off, excludes local Zed settings
+server path and the expected root in the profile’s extension work
+directory. Zed runs a private copy of `launch.py` there with the absolute
+Python interpreter from setup. Isolated mode, disabled site imports and
+disabled bytecode writes apply on each launch. The launcher checks its
+working directory and starts one local server. Both commands take the
+fixed arguments `lsp --pair`. Neither uses a shell or downloads a server.
+The profile keeps Auto Save off, excludes local Zed settings
 from scanning and gives mixed case `.core.antt` endings to Plain Text.
 These exclusions cannot guarantee a trusted command in another worktree.
 
-If the server fails to run, inspect the error in the status bar and
-check the absolute path and execute permission. If the dot test produces
-no item, check the selected server revision. Zed can silently accept a
-server that lacks completion support. Coloring still works. Restore the
-matching executable and run **Restart Language Server** from the command
-palette. Start with a fresh trial directory if you move the executable
-or the pair. Keep the server, settings and test tools outside the pair.
-Exit this Zed instance before removing the private trial directory.
+## Check a startup warning
+
+The launcher checks the actual reply to Zed’s initialize request.
+It expects `rattle-tools` 0.1.0, UTF-16 positions, full document changes,
+definition support and completion after a dot. A mismatch triggers one
+warning after initialization. For example, if the server omits completion,
+Zed can still color the files and follow definitions. The notice can
+disappear after a few seconds. A version match alone cannot identify
+a compatible build.
+
+- If you see a warning, restore the matching executable and run
+  **Restart Language Server** from the command palette. Repeat the jump
+  and the dot test.
+- If startup fails, click the error in the status bar. Check the server
+  path, execute permission and Python installation. Run `trial.py` with
+  a fresh directory if you moved the server, interpreter or sample.
+
+The launcher forwards the original messages. During startup it accepts
+UTF-8 JSON with up to 8 KiB of headers and 1 MiB per body. After Zed
+sends `initialized`, it copies the streams without inspecting documents.
+It keeps no transcript.
+
+Once the launcher reads the end of Zed’s input or detects a broken pipe
+while writing to the server, it allows up to three seconds for final
+replies. A stalled server can delay detection. If the exchange finishes,
+the launcher returns the server’s exit code or, for termination by a
+signal, 128 plus the signal number. Keep the server, settings and test
+tools outside the pair. Exit this Zed instance before removing the
+private directory.
 
 ## Build offline
 
@@ -109,6 +140,7 @@ sh grammars/build.sh "$IVRZ_REPO" "$RATTLE_REPO" "$out/grammars"
 python3 -I -B scripts/stage.py \
     "$out/target/wasm32-wasip2/release/rattle_tools_zed.wasm" \
     "$out/grammars" "$out/package"
+python3 -I -B tests/launcher.py "$out/package" -v
 cd "$out/package"
 python3 -I -B trial.py "$out/target/release/rattle-tools" "$out/trial"
 ```
@@ -129,6 +161,11 @@ origins and licenses. The script runs `tests/regions.py` against the LF
 sample and eight more cases. It checks the byte intervals [358, 427)
 and [722, 751) and rejects both whole blocks.
 
+The launcher tests use a temporary private profile and a local test
+server. They exercise fragmented messages, corrected requests, shutdown
+with the client pipe still open, a final reply during an edit, incompatible
+replies and the quiet control.
+
 For the desktop checks, follow the [editor runbook](https://github.com/denbezrukov/rattle-tools/blob/52bad1c61dd116e5495747aa7d7cf3c29437163a/docs/testing/m1-editors.md).
 Use a new private trial for each test. To use the test relay,
 prepare it outside the pair, pass its absolute path to `trial.py` and set
@@ -136,6 +173,7 @@ its private configuration’s workspace to the new `pair` directory before
 starting Zed. Keep raw protocol captures private. Zed may end the relay
 before it records `exit`. Report incomplete sessions separately.
 
-The Linux trial leaves standard profile installation, rejection of
-stale suggestions, missing capability alerts and macOS arm64 qualification
-open. This package is for local evaluation only.
+This trial leaves standard profile installation, trusted project overrides,
+rejection of stale suggestions and macOS arm64 qualification open. During
+a restart Zed can briefly show a check mark before fresh errors arrive.
+Wait for the new results. This package is for local evaluation only.
