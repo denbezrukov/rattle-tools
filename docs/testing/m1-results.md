@@ -56,6 +56,58 @@ the approved executable.
   [Server Info check](#remaining-zed-failures) exposed a missing
   `completionProvider` without an automatic warning.
 
+### When Zed keeps an old suggestion
+
+Zed can underline a missing name while still offering it at another call.
+To reproduce this on Stable 403 or Preview 404, use the private profile
+above with a fresh disposable pair, automatic suggestions on and Auto
+Save off. Open both files and keep the specification clean.
+
+1. In `src/lib.rt` on line 26, select from the dot in `specs.larger x y }`
+   up to but excluding `}`. Type a period. Leave the menu open at `specs.}`.
+2. Without moving focus, have another process change both occurrences of
+   `larger` to `greater` in the copy of `specs/Lib.antt` on disk. Wait
+   for the underline on line 16. The menu still offers `larger`.
+3. Press Enter. Zed inserts `larger` and underlines it on line 26 too.
+4. Repeat in a fresh copy. At step 3 press Escape, then Ctrl+Space.
+   Check the name before confirming. Zed inserted `greater` and only
+   line 16 remained underlined. Discard both test copies.
+
+These 20 direct launches used the PR #30 build without a relay. We opened
+the files in both orders on both channels and tested writing in place
+and replacing the file. Zed inserted the old name in all eight trials
+without a retry and the new name in all eight retries. Four unchanged
+controls inserted `larger`. Retrying cannot guarantee freshness.
+After the rename and before we pressed Enter, the CLI flagged both
+uses of `larger` in the saved caller.
+
+In two other direct launches a missing specification triggered a warning.
+After we restored and opened the file, both jumps worked without a
+server restart. The Server Info checks still showed no automatic
+warning for missing completion support.
+
+In 28 separate sessions a test relay held the first completion reply.
+We used Zed’s Confirm Completion action. A controlled unsaved rename to
+`largish` distinguished old and new replies after we typed `larg`.
+Zed inserted `largish` in all 12 automatic trials without a retry and in
+eight explicit retries. With automatic suggestions off, all four trials
+without a retry inserted the obsolete `larger`. Four unchanged controls
+passed.
+
+Separately, 14 Preview trials repeated the Stable cases above with four
+obsolete background insertions, two prefix replacements and one dismissed
+match. All 42 relay sessions recorded shutdown replies. Nine of the 28
+rename and control sessions and one of the 14 Preview repetitions
+recorded a complete stop.
+
+For these 64 additional Linux sessions, verify the private ZIP's SHA-256
+before extraction. Run `python3 -I -B verify.py` inside the extracted
+directory with Python 3.11 or later. A passing replay preserves the failures.
+
+```text
+3d6cefe70ddd67fe0cb51f472edfca87767f15bb4494808c3de314f4a4dfbb50  rattle-tools-zed-completion-398ef66-v2.zip
+```
+
 ### Integrated Linux checks
 
 | Client | Recorded scope | Results |
